@@ -1,0 +1,515 @@
+rules_version = '2';
+
+// Hardened Prototype Security Rules for Brotato HD Remastered (database: brotato-hd-db).
+// Review and verify thoroughly before broad production sharing.
+// Note: This Starter Tier prototype uses direct client writes with strict schema,
+// ownership, immutability, canonical ID allowlists, and cross-field invariants.
+// For competitive production anti-cheat on the public leaderboard, move run
+// submission/scoring behind a backend Admin SDK endpoint or Cloud Function.
+//
+// Assumed Data Model:
+// - Collection /playerProfiles/{ownerId} (doc ID == Firebase Auth UID, PII-free):
+//   - ownerId: string (required, immutable, == ownerId == request.auth.uid, 1..128 chars, ^[a-zA-Z0-9_-]+$)
+//   - displayName: string (required, 1..80 chars, contains non-whitespace)
+//   - photoUrl: string (optional, <= 500 chars, HTTPS googleusercontent.com avatar URL)
+//   - preferredLocale: string (required, 'zh' | 'en')
+//   - bestScore: number (required, 0..1e9, monotonic >= on update)
+//   - highestWave: int (required, 0..999, monotonic >= on update)
+//   - highestDanger: int (required, 0..5, monotonic >= on update)
+//   - totalRuns: int (required, 0..1e6, monotonic >= on update)
+//   - totalWins: int (required, 0..totalRuns, monotonic >= on update)
+//   - totalKills: int (required, 0..1e9, monotonic >= on update)
+//   - unlockedCharacterIds: list<string> (required, <= 15, unique, canonical character IDs)
+//   - unlockedAchievementIds: list<string> (required, <= 26, unique, canonical achievement IDs)
+//   - favoriteCharacterId: string (optional, canonical character ID)
+//   - createdAt: string (required, immutable, ISO 8601 UTC, 20..24 chars)
+//   - updatedAt: string (required, ISO 8601 UTC, 20..24 chars)
+//
+// - Collection /runRecords/{recordId} (doc ID == data.id, immutable history):
+//   - id: string (required, == recordId, 1..128 chars, ^[a-zA-Z0-9_-]+$)
+//   - ownerId: string (required, == request.auth.uid on create, 1..128 chars)
+//   - displayName: string (required, 1..80 chars, contains non-whitespace)
+//   - characterId: string (required, canonical character ID)
+//   - dangerLevel: int (required, 0..5)
+//   - seed: int (required, -2147483648..4294967295)
+//   - waveReached: int (required, 1..999)
+//   - wavesCleared: int (required, 0..waveReached)
+//   - victory: bool (required; true implies waveReached >= 20 && wavesCleared >= 20)
+//   - isEndless: bool (required; true implies victory || waveReached >= 21)
+//   - score: number (required, 0..1e9)
+//   - kills: int (required, 0..1e7; kills == 0 || elapsedSec > 0)
+//   - elitesKilled: int (required, 0..1e5)
+//   - bossesKilled: int (required, 0..1e5; elitesKilled + bossesKilled <= kills)
+//   - damageDealt: number (required, 0..1e11)
+//   - damageTaken: number (required, 0..1e9)
+//   - elapsedSec: number (required, 0..864000)
+//   - peakDps: number (required, 0..1e9)
+//   - cursedItemsBought: int (required, 0..10000)
+//   - finalWeaponIds: list<string> (required, <= 24, canonical weapon IDs, duplicates allowed)
+//   - finalItemCount: int (required, 0..10000)
+//   - createdAt: string (required, ISO 8601 UTC, 20..24 chars)
+//
+// - Collection /leaderboardEntries/{entryId} (doc ID == data.id, PII-free immutable public board):
+//   - id: string (required, == entryId, 1..128 chars, ^[a-zA-Z0-9_-]+$)
+//   - ownerId: string (required, == request.auth.uid on create, 1..128 chars)
+//   - isPublic: bool (required, must be true on create)
+//   - displayName: string (required, 1..80 chars, contains non-whitespace)
+//   - photoUrl: string (optional, <= 500 chars, HTTPS googleusercontent.com avatar URL)
+//   - characterId: string (required, canonical character ID)
+//   - dangerLevel: int (required, 0..5)
+//   - waveReached: int (required, 1..999)
+//   - victory: bool (required; true implies waveReached >= 20)
+//   - isEndless: bool (required; true implies victory || waveReached >= 21)
+//   - score: number (required, 0..1e9)
+//   - kills: int (required, 0..1e7; kills == 0 || elapsedSec > 0)
+//   - elapsedSec: number (required, 0..864000)
+//   - finalWeaponIds: list<string> (required, <= 24, canonical weapon IDs, duplicates allowed)
+//   - createdAt: string (required, ISO 8601 UTC, 20..24 chars)
+//
+// Access Matrix:
+// - /playerProfiles/{ownerId}:
+//   - get, delete: owner only (request.auth.uid == ownerId)
+//   - list: denied (clients read strictly by UID doc path)
+//   - create: owner only (ownerId == docId == request.auth.uid) + strict schema
+//   - update: owner only + immutable(ownerId, createdAt) + monotonic stats + strict schema
+// - /runRecords/{recordId}:
+//   - get, list, delete: owner only (resource.data.ownerId == request.auth.uid)
+//   - create: authenticated owner (ownerId == request.auth.uid && id == recordId) + strict schema
+//   - update: denied (immutable run telemetry)
+// - /leaderboardEntries/{entryId}:
+//   - get, list: public entries (resource.data.isPublic == true) OR owner (request.auth.uid == resource.data.ownerId)
+//   - create: authenticated owner (ownerId == request.auth.uid && id == entryId && isPublic == true) + strict schema
+//   - update: denied (immutable entries; owners delete and submit a new entry)
+//   - delete: owner only (resource.data.ownerId == request.auth.uid)
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidId(value) {
+      return value is string
+        && value.size() >= 1
+        && value.size() <= 128
+        && value.matches("^[a-zA-Z0-9_-]+$");
+    }
+
+    function isValidIsoTimestamp(value) {
+      return value is string
+        && value.size() >= 20
+        && value.size() <= 24
+        && value.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}([.]\\d{1,3})?Z$");
+    }
+
+    function isValidGoogleAvatarUrl(url) {
+      return url is string
+        && url.size() >= 16
+        && url.size() <= 500
+        && url.matches("^https://([a-zA-Z0-9-]+[.])?googleusercontent[.]com/[a-zA-Z0-9_./+%?=&-]+$");
+    }
+
+    function isValidOptionalPhotoUrl(data) {
+      return !('photoUrl' in data) || isValidGoogleAvatarUrl(data.photoUrl);
+    }
+
+    function isValidLocale(value) {
+      return value is string && (value == 'zh' || value == 'en');
+    }
+
+    function isValidDisplayName(value) {
+      return value is string
+        && value.size() >= 1
+        && value.size() <= 80
+        && value.matches(".*\\S.*");
+    }
+
+    function isNonNegativeNumber(value) {
+      return value is number && value >= 0;
+    }
+
+    function isNonNegativeInt(value) {
+      return value is int && value >= 0;
+    }
+
+    function allowedCharacterIds() {
+      return [
+        'well_rounded',
+        'ranger',
+        'brawler',
+        'crazy',
+        'loud',
+        'multitasker',
+        'one_armed',
+        'engineer',
+        'demon',
+        'bull',
+        'ghost',
+        'mage',
+        'glutton',
+        'renegade',
+        'creature'
+      ];
+    }
+
+    function allowedWeaponIds() {
+      return [
+        'fist',
+        'knife',
+        'stick',
+        'wrench',
+        'screwdriver',
+        'scissors',
+        'ghost_flint',
+        'ghost_axe',
+        'torch',
+        'spiky_shield',
+        'lightning_shiv',
+        'circular_saw',
+        'sword',
+        'hammer',
+        'pistol',
+        'smg',
+        'shotgun',
+        'double_barrel',
+        'revolver',
+        'laser_gun',
+        'shredder',
+        'rocket_launcher',
+        'minigun',
+        'slingshot',
+        'crossbow',
+        'shuriken',
+        'wand',
+        'taser',
+        'ghost_scepter',
+        'medical_gun'
+      ];
+    }
+
+    function allowedAchievementIds() {
+      return [
+        'unlock_multitasker',
+        'unlock_one_armed',
+        'unlock_engineer',
+        'unlock_demon',
+        'unlock_bull',
+        'unlock_ghost',
+        'unlock_mage',
+        'unlock_glutton',
+        'unlock_renegade',
+        'unlock_creature',
+        'first_blood',
+        'alien_slayer',
+        'elite_hunter',
+        'twin_boss_slayer',
+        'danger_1_clear',
+        'danger_2_clear',
+        'danger_3_clear',
+        'danger_4_clear',
+        'hoarder_2000',
+        'harvest_king',
+        'cursed_collector',
+        'fish_hook_jackpot',
+        'weapon_smith',
+        'crate_looter',
+        'endless_survivor',
+        'crit_master'
+      ];
+    }
+
+    function isValidCharacterId(value) {
+      return value is string && value in allowedCharacterIds();
+    }
+
+    function isValidCharacterIdList(list) {
+      return list is list
+        && list.size() <= 15
+        && list.size() == list.toSet().size()
+        && list.hasOnly(allowedCharacterIds());
+    }
+
+    function isValidAchievementIdList(list) {
+      return list is list
+        && list.size() <= 26
+        && list.size() == list.toSet().size()
+        && list.hasOnly(allowedAchievementIds());
+    }
+
+    function isValidWeaponIdList(list) {
+      return list is list
+        && list.size() <= 24
+        && list.hasOnly(allowedWeaponIds());
+    }
+
+    function isValidPlayerProfile(data) {
+      return hasRequiredFields(data, [
+          'ownerId',
+          'displayName',
+          'preferredLocale',
+          'bestScore',
+          'highestWave',
+          'highestDanger',
+          'totalRuns',
+          'totalWins',
+          'totalKills',
+          'unlockedCharacterIds',
+          'unlockedAchievementIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId',
+          'displayName',
+          'photoUrl',
+          'preferredLocale',
+          'bestScore',
+          'highestWave',
+          'highestDanger',
+          'totalRuns',
+          'totalWins',
+          'totalKills',
+          'unlockedCharacterIds',
+          'unlockedAchievementIds',
+          'favoriteCharacterId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidDisplayName(data.displayName)
+        && isValidOptionalPhotoUrl(data)
+        && isValidLocale(data.preferredLocale)
+        && isNonNegativeNumber(data.bestScore)
+        && data.bestScore <= 1000000000
+        && isNonNegativeInt(data.highestWave)
+        && data.highestWave <= 999
+        && isNonNegativeInt(data.highestDanger)
+        && data.highestDanger <= 5
+        && isNonNegativeInt(data.totalRuns)
+        && data.totalRuns <= 1000000
+        && isNonNegativeInt(data.totalWins)
+        && data.totalWins <= data.totalRuns
+        && isNonNegativeInt(data.totalKills)
+        && data.totalKills <= 1000000000
+        && isValidCharacterIdList(data.unlockedCharacterIds)
+        && isValidAchievementIdList(data.unlockedAchievementIds)
+        && (!('favoriteCharacterId' in data) || isValidCharacterId(data.favoriteCharacterId))
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.updatedAt);
+    }
+
+    function isValidRunRecord(data) {
+      return hasRequiredFields(data, [
+          'id',
+          'ownerId',
+          'displayName',
+          'characterId',
+          'dangerLevel',
+          'seed',
+          'waveReached',
+          'wavesCleared',
+          'victory',
+          'isEndless',
+          'score',
+          'kills',
+          'elitesKilled',
+          'bossesKilled',
+          'damageDealt',
+          'damageTaken',
+          'elapsedSec',
+          'peakDps',
+          'cursedItemsBought',
+          'finalWeaponIds',
+          'finalItemCount',
+          'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'id',
+          'ownerId',
+          'displayName',
+          'characterId',
+          'dangerLevel',
+          'seed',
+          'waveReached',
+          'wavesCleared',
+          'victory',
+          'isEndless',
+          'score',
+          'kills',
+          'elitesKilled',
+          'bossesKilled',
+          'damageDealt',
+          'damageTaken',
+          'elapsedSec',
+          'peakDps',
+          'cursedItemsBought',
+          'finalWeaponIds',
+          'finalItemCount',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidDisplayName(data.displayName)
+        && isValidCharacterId(data.characterId)
+        && isNonNegativeInt(data.dangerLevel)
+        && data.dangerLevel <= 5
+        && data.seed is int
+        && data.seed >= -2147483648
+        && data.seed <= 4294967295
+        && data.waveReached is int
+        && data.waveReached >= 1
+        && data.waveReached <= 999
+        && isNonNegativeInt(data.wavesCleared)
+        && data.wavesCleared <= data.waveReached
+        && data.victory is bool
+        && (!data.victory || (data.waveReached >= 20 && data.wavesCleared >= 20))
+        && data.isEndless is bool
+        && (!data.isEndless || data.victory || data.waveReached >= 21)
+        && isNonNegativeNumber(data.score)
+        && data.score <= 1000000000
+        && isNonNegativeInt(data.kills)
+        && data.kills <= 10000000
+        && isNonNegativeInt(data.elitesKilled)
+        && data.elitesKilled <= 100000
+        && isNonNegativeInt(data.bossesKilled)
+        && data.bossesKilled <= 100000
+        && (data.elitesKilled + data.bossesKilled) <= data.kills
+        && isNonNegativeNumber(data.damageDealt)
+        && data.damageDealt <= 100000000000
+        && isNonNegativeNumber(data.damageTaken)
+        && data.damageTaken <= 1000000000
+        && isNonNegativeNumber(data.elapsedSec)
+        && data.elapsedSec <= 864000
+        && (data.kills == 0 || data.elapsedSec > 0)
+        && isNonNegativeNumber(data.peakDps)
+        && data.peakDps <= 1000000000
+        && isNonNegativeInt(data.cursedItemsBought)
+        && data.cursedItemsBought <= 10000
+        && isValidWeaponIdList(data.finalWeaponIds)
+        && isNonNegativeInt(data.finalItemCount)
+        && data.finalItemCount <= 10000
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return hasRequiredFields(data, [
+          'id',
+          'ownerId',
+          'isPublic',
+          'displayName',
+          'characterId',
+          'dangerLevel',
+          'waveReached',
+          'victory',
+          'isEndless',
+          'score',
+          'kills',
+          'elapsedSec',
+          'finalWeaponIds',
+          'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'id',
+          'ownerId',
+          'isPublic',
+          'displayName',
+          'photoUrl',
+          'characterId',
+          'dangerLevel',
+          'waveReached',
+          'victory',
+          'isEndless',
+          'score',
+          'kills',
+          'elapsedSec',
+          'finalWeaponIds',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.isPublic is bool
+        && isValidDisplayName(data.displayName)
+        && isValidOptionalPhotoUrl(data)
+        && isValidCharacterId(data.characterId)
+        && isNonNegativeInt(data.dangerLevel)
+        && data.dangerLevel <= 5
+        && data.waveReached is int
+        && data.waveReached >= 1
+        && data.waveReached <= 999
+        && data.victory is bool
+        && (!data.victory || data.waveReached >= 20)
+        && data.isEndless is bool
+        && (!data.isEndless || data.victory || data.waveReached >= 21)
+        && isNonNegativeNumber(data.score)
+        && data.score <= 1000000000
+        && isNonNegativeInt(data.kills)
+        && data.kills <= 10000000
+        && isNonNegativeNumber(data.elapsedSec)
+        && data.elapsedSec <= 864000
+        && (data.kills == 0 || data.elapsedSec > 0)
+        && isValidWeaponIdList(data.finalWeaponIds)
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    match /playerProfiles/{ownerId} {
+      allow get, delete: if isOwner(ownerId);
+      allow list: if false;
+      allow create: if isOwner(ownerId)
+        && request.resource.data.ownerId == ownerId
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidPlayerProfile(request.resource.data);
+      allow update: if isOwner(ownerId)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && request.resource.data.bestScore >= resource.data.bestScore
+        && request.resource.data.highestWave >= resource.data.highestWave
+        && request.resource.data.highestDanger >= resource.data.highestDanger
+        && request.resource.data.totalRuns >= resource.data.totalRuns
+        && request.resource.data.totalWins >= resource.data.totalWins
+        && request.resource.data.totalKills >= resource.data.totalKills
+        && isValidPlayerProfile(request.resource.data);
+    }
+
+    match /runRecords/{recordId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.id == recordId
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidRunRecord(request.resource.data);
+      allow update: if false;
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /leaderboardEntries/{entryId} {
+      allow get, list: if resource.data.isPublic == true
+        || (isAuthenticated() && resource.data.ownerId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.id == entryId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.isPublic == true
+        && isValidLeaderboardEntry(request.resource.data);
+      allow update: if false;
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
