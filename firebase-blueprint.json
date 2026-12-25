@@ -1,0 +1,360 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "Player Profile",
+      "description": "Per-user cloud profile storing preferences, unlocks, and lifetime stats.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner (matches document ID, immutable).",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name.",
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional avatar URL from Google Sign-In.",
+          "maxLength": 500
+        },
+        "preferredLocale": {
+          "type": "string",
+          "description": "Preferred UI language code.",
+          "enum": ["zh", "en"]
+        },
+        "bestScore": {
+          "type": "number",
+          "description": "Highest achieved run score.",
+          "minimum": 0
+        },
+        "highestWave": {
+          "type": "integer",
+          "description": "Highest wave reached across all runs.",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "highestDanger": {
+          "type": "integer",
+          "description": "Highest danger level unlocked or cleared (0-5).",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "totalRuns": {
+          "type": "integer",
+          "description": "Total completed or ended runs.",
+          "minimum": 0
+        },
+        "totalWins": {
+          "type": "integer",
+          "description": "Total victorious runs.",
+          "minimum": 0
+        },
+        "totalKills": {
+          "type": "integer",
+          "description": "Cumulative enemies defeated.",
+          "minimum": 0
+        },
+        "unlockedCharacterIds": {
+          "type": "array",
+          "description": "List of unlocked canonical character IDs.",
+          "maxItems": 30
+        },
+        "unlockedAchievementIds": {
+          "type": "array",
+          "description": "List of unlocked achievement IDs.",
+          "maxItems": 100
+        },
+        "favoriteCharacterId": {
+          "type": "string",
+          "description": "Optional favorite character ID.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp (immutable).",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "preferredLocale",
+        "bestScore",
+        "highestWave",
+        "highestDanger",
+        "totalRuns",
+        "totalWins",
+        "totalKills",
+        "unlockedCharacterIds",
+        "unlockedAchievementIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RunRecord": {
+      "title": "Run Record",
+      "description": "Immutable telemetry record for a single player run.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Document ID of the run record.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the run owner (immutable).",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name at the time of the run.",
+          "maxLength": 80
+        },
+        "characterId": {
+          "type": "string",
+          "description": "Canonical character ID used.",
+          "maxLength": 40
+        },
+        "dangerLevel": {
+          "type": "integer",
+          "description": "Danger level played (0-5).",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Deterministic run PRNG seed."
+        },
+        "waveReached": {
+          "type": "integer",
+          "description": "Final wave reached.",
+          "minimum": 1,
+          "maximum": 999
+        },
+        "wavesCleared": {
+          "type": "integer",
+          "description": "Total waves cleared.",
+          "minimum": 0,
+          "maximum": 999
+        },
+        "victory": {
+          "type": "boolean",
+          "description": "Whether the run cleared wave 20."
+        },
+        "isEndless": {
+          "type": "boolean",
+          "description": "Whether the run entered endless mode."
+        },
+        "score": {
+          "type": "number",
+          "description": "Final run score.",
+          "minimum": 0
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Total enemies killed.",
+          "minimum": 0
+        },
+        "elitesKilled": {
+          "type": "integer",
+          "description": "Total elites killed.",
+          "minimum": 0
+        },
+        "bossesKilled": {
+          "type": "integer",
+          "description": "Total bosses killed.",
+          "minimum": 0
+        },
+        "damageDealt": {
+          "type": "number",
+          "description": "Total damage dealt.",
+          "minimum": 0
+        },
+        "damageTaken": {
+          "type": "number",
+          "description": "Total damage taken.",
+          "minimum": 0
+        },
+        "elapsedSec": {
+          "type": "number",
+          "description": "Total combat time in seconds.",
+          "minimum": 0
+        },
+        "peakDps": {
+          "type": "number",
+          "description": "Highest sampled DPS during the run.",
+          "minimum": 0
+        },
+        "cursedItemsBought": {
+          "type": "integer",
+          "description": "Number of cursed items or weapons acquired.",
+          "minimum": 0
+        },
+        "finalWeaponIds": {
+          "type": "array",
+          "description": "Canonical IDs of weapons held at run end.",
+          "maxItems": 24
+        },
+        "finalItemCount": {
+          "type": "integer",
+          "description": "Total owned item stacks at run end.",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp (immutable).",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "displayName",
+        "characterId",
+        "dangerLevel",
+        "seed",
+        "waveReached",
+        "wavesCleared",
+        "victory",
+        "isEndless",
+        "score",
+        "kills",
+        "elitesKilled",
+        "bossesKilled",
+        "damageDealt",
+        "damageTaken",
+        "elapsedSec",
+        "peakDps",
+        "cursedItemsBought",
+        "finalWeaponIds",
+        "finalItemCount",
+        "createdAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "Leaderboard Entry",
+      "description": "Publicly readable high-score entry linked to an authenticated player ownerId.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Document ID of the leaderboard entry.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player (immutable).",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Marks entry as visible on the public leaderboard (required true on public entries)."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name.",
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional public avatar URL.",
+          "maxLength": 500
+        },
+        "characterId": {
+          "type": "string",
+          "description": "Canonical character ID.",
+          "maxLength": 40
+        },
+        "dangerLevel": {
+          "type": "integer",
+          "description": "Danger level played (0-5).",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "waveReached": {
+          "type": "integer",
+          "description": "Highest wave reached in this run.",
+          "minimum": 1,
+          "maximum": 999
+        },
+        "victory": {
+          "type": "boolean",
+          "description": "Whether the run cleared wave 20."
+        },
+        "isEndless": {
+          "type": "boolean",
+          "description": "Whether the run continued into endless mode."
+        },
+        "score": {
+          "type": "number",
+          "description": "Submitted score.",
+          "minimum": 0
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Total enemies defeated.",
+          "minimum": 0
+        },
+        "elapsedSec": {
+          "type": "number",
+          "description": "Run duration in seconds.",
+          "minimum": 0
+        },
+        "finalWeaponIds": {
+          "type": "array",
+          "description": "Canonical weapon IDs equipped at run end.",
+          "maxItems": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp (immutable).",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "isPublic",
+        "displayName",
+        "characterId",
+        "dangerLevel",
+        "waveReached",
+        "victory",
+        "isEndless",
+        "score",
+        "kills",
+        "elapsedSec",
+        "finalWeaponIds",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/playerProfiles/{ownerId}": {
+      "schema": "PlayerProfile",
+      "description": "Owner-scoped player profiles for unlocks, preferences, and lifetime stats."
+    },
+    "/runRecords/{recordId}": {
+      "schema": "RunRecord",
+      "description": "Owner-scoped historical run telemetry records (queried with where('ownerId', '==', user.uid))."
+    },
+    "/leaderboardEntries/{entryId}": {
+      "schema": "LeaderboardEntry",
+      "description": "Publicly readable global leaderboard entries (queried with where('isPublic', '==', true)) writable only by ownerId."
+    }
+  }
+}

@@ -2,7 +2,7 @@ import type { CharacterId, DangerLevel, WeaponId } from '../engine/sim/types';
 import type { Locale } from '../i18n/types';
 
 export interface PlayerProfileDoc {
-  uid: string;
+  ownerId: string;
   displayName: string;
   photoUrl?: string | null;
   preferredLocale: Locale;
@@ -21,7 +21,7 @@ export interface PlayerProfileDoc {
 
 export interface RunRecordDoc {
   id: string;
-  uid: string;
+  ownerId: string;
   displayName: string;
   characterId: CharacterId;
   dangerLevel: DangerLevel;
@@ -46,7 +46,8 @@ export interface RunRecordDoc {
 
 export interface LeaderboardEntryDoc {
   id: string;
-  uid: string;
+  ownerId: string;
+  isPublic: boolean;
   displayName: string;
   photoUrl?: string | null;
   characterId: CharacterId;
