@@ -1,0 +1,32 @@
+{
+  "name": "brotato-hd-remastered",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "node server.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:bench": "vitest run tests/sim/benchmark.test.ts"
+  },
+  "dependencies": {
+    "firebase": "^13.5.1",
+    "lucide-react": "^1.96.0",
+    "pixi.js": "^8",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^4",
+    "tailwindcss": "^4",
+    "typescript": "^5.8",
+    "vite": "^6",
+    "vitest": "^5.1.2"
+  }
+}
