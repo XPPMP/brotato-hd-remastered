@@ -1,0 +1,296 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --ink: #0f0d14;
+  --bg-arena: #131117;
+  --panel-top: #2f2836;
+  --panel-bottom: #1e1924;
+  --panel-inset: #16121b;
+  --gold: #facc15;
+  --gold-deep: #ca8a04;
+  --mat-green: #4ade80;
+  --mat-green-deep: #15803d;
+  --hp-red: #ef4444;
+  --hp-red-deep: #991b1b;
+  --xp-cyan: #22d3ee;
+  --curse-main: #c026d3;
+  --curse-glow: #e879f9;
+  --curse-deep: #4a044e;
+  --tier-1: #94a3b8;
+  --tier-2: #38bdf8;
+  --tier-3: #c084fc;
+  --tier-4: #fb3f65;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-arena);
+  color: #f8f5f0;
+  font-family:
+    'Arial Rounded MT Bold',
+    'Trebuchet MS',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    system-ui,
+    -apple-system,
+    sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hand-inked dark-cartoon Brotato containers */
+.ink-panel {
+  background: linear-gradient(180deg, var(--panel-top) 0%, var(--panel-bottom) 100%);
+  border: 4px solid var(--ink);
+  box-shadow:
+    0 6px 0 var(--ink),
+    6px 8px 0 rgba(0, 0, 0, 0.45),
+    inset 0 2px 0 rgba(255, 255, 255, 0.12);
+}
+
+.ink-panel-sm {
+  background: linear-gradient(180deg, #2b2432 0%, #1a1620 100%);
+  border: 3px solid var(--ink);
+  box-shadow:
+    0 4px 0 var(--ink),
+    inset 0 2px 0 rgba(255, 255, 255, 0.08);
+}
+
+.ink-inset {
+  background-color: var(--panel-inset);
+  border: 3px solid var(--ink);
+  box-shadow: inset 0 3px 0 rgba(0, 0, 0, 0.55);
+}
+
+.ink-btn {
+  border: 3px solid var(--ink);
+  box-shadow:
+    0 4px 0 var(--ink),
+    inset 0 2px 0 rgba(255, 255, 255, 0.22);
+  transition:
+    transform 90ms ease,
+    box-shadow 90ms ease,
+    filter 120ms ease;
+  cursor: pointer;
+}
+
+.ink-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-2px);
+  box-shadow:
+    0 6px 0 var(--ink),
+    inset 0 2px 0 rgba(255, 255, 255, 0.28);
+}
+
+.ink-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    0 1px 0 var(--ink),
+    inset 0 2px 0 rgba(0, 0, 0, 0.18);
+}
+
+.ink-btn:disabled {
+  cursor: not-allowed;
+  filter: grayscale(0.55) brightness(0.7);
+  opacity: 0.72;
+}
+
+.ink-btn-lg {
+  border: 4px solid var(--ink);
+  box-shadow:
+    0 6px 0 var(--ink),
+    inset 0 3px 0 rgba(255, 255, 255, 0.24);
+}
+
+.ink-btn-lg:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow:
+    0 8px 0 var(--ink),
+    inset 0 3px 0 rgba(255, 255, 255, 0.3);
+}
+
+.ink-btn-lg:active:not(:disabled) {
+  transform: translateY(4px);
+  box-shadow:
+    0 2px 0 var(--ink),
+    inset 0 2px 0 rgba(0, 0, 0, 0.2);
+}
+
+.ink-title-stroke {
+  text-shadow:
+    -3px -3px 0 #0f0d14,
+    3px -3px 0 #0f0d14,
+    -3px 3px 0 #0f0d14,
+    3px 3px 0 #0f0d14,
+    0 -3px 0 #0f0d14,
+    0 3px 0 #0f0d14,
+    -3px 0 0 #0f0d14,
+    3px 0 0 #0f0d14,
+    0 6px 0 #0f0d14,
+    0 10px 18px rgba(0, 0, 0, 0.7);
+}
+
+.ink-text-stroke {
+  text-shadow:
+    -1.5px -1.5px 0 #0f0d14,
+    1.5px -1.5px 0 #0f0d14,
+    -1.5px 1.5px 0 #0f0d14,
+    1.5px 1.5px 0 #0f0d14,
+    0 2px 0 #0f0d14;
+}
+
+/* Tier styling */
+.tier-1 {
+  border-color: var(--tier-1);
+  background: linear-gradient(180deg, #323640 0%, #1c1f26 100%);
+}
+.tier-2 {
+  border-color: var(--tier-2);
+  background: linear-gradient(180deg, #1b3a54 0%, #152130 100%);
+}
+.tier-3 {
+  border-color: var(--tier-3);
+  background: linear-gradient(180deg, #3b2358 0%, #1f1430 100%);
+}
+.tier-4 {
+  border-color: var(--tier-4);
+  background: linear-gradient(180deg, #541c2c 0%, #261119 100%);
+}
+
+/* Animated Cursed purple flame border */
+@keyframes curseFlamePulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px #0f0d14,
+      0 0 14px 2px rgba(192, 38, 211, 0.75),
+      0 0 26px 4px rgba(126, 34, 206, 0.5),
+      0 5px 0 #0f0d14,
+      inset 0 0 18px rgba(217, 70, 239, 0.35);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px #0f0d14,
+      0 0 22px 5px rgba(232, 121, 249, 0.92),
+      0 0 38px 8px rgba(147, 51, 234, 0.65),
+      0 5px 0 #0f0d14,
+      inset 0 0 26px rgba(232, 121, 249, 0.48);
+  }
+}
+
+@keyframes curseBadgeShimmer {
+  0%,
+  100% {
+    filter: brightness(1);
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    filter: brightness(1.25);
+    transform: translateY(-1px) scale(1.04);
+  }
+}
+
+@keyframes bossPulse {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 6px rgba(244, 63, 94, 0.55));
+  }
+  50% {
+    filter: drop-shadow(0 0 14px rgba(244, 63, 94, 0.95));
+  }
+}
+
+@keyframes floatSlow {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.cursed-card {
+  position: relative;
+  border-color: #e879f9 !important;
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(232, 121, 249, 0.28), transparent 60%),
+    linear-gradient(180deg, #3c144a 0%, #1d0c24 100%) !important;
+  animation: curseFlamePulse 1.6s ease-in-out infinite;
+}
+
+.cursed-card::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from 0deg,
+    transparent,
+    rgba(232, 121, 249, 0.55),
+    transparent 35%,
+    rgba(168, 85, 247, 0.55),
+    transparent 75%
+  );
+  opacity: 0.45;
+  z-index: -1;
+}
+
+.cursed-badge {
+  background: linear-gradient(180deg, #d946ef 0%, #7e22ce 100%);
+  border: 2px solid #0f0d14;
+  box-shadow: 0 2px 0 #0f0d14, 0 0 10px rgba(217, 70, 239, 0.7);
+  animation: curseBadgeShimmer 1.4s ease-in-out infinite;
+}
+
+.boss-pulse {
+  animation: bossPulse 1.2s ease-in-out infinite;
+}
+
+.float-slow {
+  animation: floatSlow 3.4s ease-in-out infinite;
+}
+
+/* Custom dark comic scrollbar */
+.comic-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.comic-scroll::-webkit-scrollbar-track {
+  background: #14111a;
+  border-radius: 999px;
+}
+.comic-scroll::-webkit-scrollbar-thumb {
+  background: #4b4157;
+  border: 2px solid #14111a;
+  border-radius: 999px;
+}
+.comic-scroll::-webkit-scrollbar-thumb:hover {
+  background: #6a5b7b;
+}
+
+/* Title backdrop vignette */
+.title-vignette {
+  background:
+    radial-gradient(circle at 50% 42%, rgba(24, 16, 36, 0.18) 0%, rgba(11, 9, 16, 0.78) 68%, rgba(8, 6, 12, 0.96) 100%),
+    linear-gradient(180deg, rgba(12, 9, 18, 0.55) 0%, rgba(12, 9, 18, 0.25) 45%, rgba(10, 8, 15, 0.92) 100%);
+}
