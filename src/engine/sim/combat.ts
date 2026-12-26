@@ -16,6 +16,7 @@ import {
   nextRandom,
   randRange,
 } from './stats';
+import { computeMuzzleWorldOffset, computeWeaponSlotOffset } from './weaponLayout';
 import type {
   CharacterDef,
   DangerConfig,
@@ -304,26 +305,14 @@ export class CombatSystem {
 
     const wCount = weapons.length;
     const useManual = input.aimMode === 'manual' && input.aimActive;
-    const manualAngle = useManual ? Math.atan2(input.aimY, input.aimX) : player.facing;
+    const facingAngle = player.facing < 0 ? Math.PI : 0;
+    const manualAngle = useManual ? Math.atan2(input.aimY, input.aimX) : facingAngle;
 
     for (let i = 0; i < wCount; i++) {
       const w = weapons[i];
       const def = catalog.weapons[w.defId];
       if (!def) continue;
       const tierStats = def.tiers[w.tier];
-
-      // Update orbit position (single ring <= 6, staggered dual ring 7..12 for Multitasker)
-      const isDual = wCount > 6;
-      const ring = isDual && i >= 6 ? 1 : 0;
-      const ringCount = isDual ? (ring === 0 ? 6 : wCount - 6) : wCount;
-      const ringIdx = ring === 0 ? i : i - 6;
-      const orbitR = ring === 0 ? 52 : 84;
-      const orbitAngle =
-        (Math.PI * 2 * ringIdx) / Math.max(1, ringCount) +
-        (ring === 1 ? Math.PI / Math.max(1, ringCount) : 0);
-      w.orbitAngle = orbitAngle;
-      w.orbitX = player.x + Math.cos(orbitAngle) * orbitR;
-      w.orbitY = player.y + Math.sin(orbitAngle) * orbitR;
 
       if (w.recoil && w.recoil > 0) {
         w.recoil = Math.max(0, w.recoil - dt * 6);
@@ -333,30 +322,81 @@ export class CombatSystem {
         w.cooldownTimer -= dt;
       }
 
-      // Compute range and find target
+      // Compute range and find target using snug hand slots
       const range = computeWeaponRange(w, def, stats, charDef);
       let targetIdx = -1;
-      if (!useManual) {
-        targetIdx = enemyHash.findNearest(w.orbitX, w.orbitY, range, -1, true, this.treeFlags);
-        if (targetIdx === -1) {
-          // Fallback to trees if no combat enemies in range
-          targetIdx = enemyHash.findNearest(w.orbitX, w.orbitY, range, -1, false);
-        }
-      }
+      let slot = computeWeaponSlotOffset(i, wCount, w.aimAngle || facingAngle, player.facing);
 
-      if (useManual) {
-        w.aimAngle = manualAngle;
-        w.targetX = w.orbitX + Math.cos(manualAngle) * range;
-        w.targetY = w.orbitY + Math.sin(manualAngle) * range;
-      } else if (targetIdx !== -1) {
-        const te = state.enemies[targetIdx];
-        w.targetX = te.x;
-        w.targetY = te.y;
-        w.aimAngle = Math.atan2(te.y - w.orbitY, te.x - w.orbitX);
+      if (wCount === 1) {
+        // For a single weapon, choose target from player center first so the active hand switches smoothly
+        let initialAim = useManual ? manualAngle : facingAngle;
+        if (!useManual) {
+          targetIdx = enemyHash.findNearest(player.x, player.y, range, -1, true, this.treeFlags);
+          if (targetIdx === -1) {
+            targetIdx = enemyHash.findNearest(player.x, player.y, range, -1, false);
+          }
+          if (targetIdx !== -1) {
+            const te = state.enemies[targetIdx];
+            initialAim = Math.atan2(te.y - player.y, te.x - player.x);
+          }
+        }
+        slot = computeWeaponSlotOffset(0, 1, initialAim, player.facing);
+        w.orbitX = player.x + slot.ox;
+        w.orbitY = player.y + slot.oy;
+        w.orbitAngle = slot.restAngle;
+
+        if (useManual) {
+          w.aimAngle = manualAngle;
+          w.targetX = w.orbitX + Math.cos(manualAngle) * range;
+          w.targetY = w.orbitY + Math.sin(manualAngle) * range;
+        } else if (targetIdx !== -1) {
+          const te = state.enemies[targetIdx];
+          w.targetX = te.x;
+          w.targetY = te.y;
+          w.aimAngle = Math.atan2(te.y - w.orbitY, te.x - w.orbitX);
+        } else {
+          w.aimAngle = slot.restAngle;
+          w.targetX = w.orbitX + Math.cos(slot.restAngle) * 120;
+          w.targetY = w.orbitY + Math.sin(slot.restAngle) * 120;
+        }
       } else {
-        w.aimAngle = orbitAngle;
-        w.targetX = w.orbitX + Math.cos(orbitAngle) * 120;
-        w.targetY = w.orbitY + Math.sin(orbitAngle) * 120;
+        const searchX = player.x + slot.ox;
+        const searchY = player.y + slot.oy;
+        if (!useManual) {
+          targetIdx = enemyHash.findNearest(searchX, searchY, range, -1, true, this.treeFlags);
+          if (targetIdx === -1) {
+            // Fallback to trees if no combat enemies in range
+            targetIdx = enemyHash.findNearest(searchX, searchY, range, -1, false);
+          }
+        }
+
+        if (useManual) {
+          w.aimAngle = manualAngle;
+        } else if (targetIdx !== -1) {
+          const te = state.enemies[targetIdx];
+          w.aimAngle = Math.atan2(te.y - searchY, te.x - searchX);
+        } else {
+          w.aimAngle = slot.restAngle;
+        }
+
+        // Apply subtle aim lean around the slot anchor
+        slot = computeWeaponSlotOffset(i, wCount, w.aimAngle, player.facing);
+        w.orbitX = player.x + slot.ox;
+        w.orbitY = player.y + slot.oy;
+        w.orbitAngle = slot.restAngle;
+
+        if (useManual) {
+          w.targetX = w.orbitX + Math.cos(manualAngle) * range;
+          w.targetY = w.orbitY + Math.sin(manualAngle) * range;
+        } else if (targetIdx !== -1) {
+          const te = state.enemies[targetIdx];
+          w.targetX = te.x;
+          w.targetY = te.y;
+          w.aimAngle = Math.atan2(te.y - w.orbitY, te.x - w.orbitX);
+        } else {
+          w.targetX = w.orbitX + Math.cos(slot.restAngle) * 120;
+          w.targetY = w.orbitY + Math.sin(slot.restAngle) * 120;
+        }
       }
 
       // Active melee swing sweep check
@@ -411,7 +451,7 @@ export class CombatSystem {
             tierStats.arcRad ?? 1.2,
             0.16
           );
-          pools.emitAudio(def.swingStyle === 'slam' ? 'heavy_thud' : 'melee_slash', 0.45, randRange(state, 0.9, 1.15));
+          pools.emitAudio(def.swingStyle === 'slam' ? 'heavy_thud' : 'melee_slash', 0.78, randRange(state, 0.9, 1.15));
           // Immediate initial check on swing start
           this.performMeleeHitCheck(
             state,
@@ -538,9 +578,10 @@ export class CombatSystem {
     const stats = player.computedStats;
     const originX = w.orbitX ?? player.x;
     const originY = w.orbitY ?? player.y;
-    const muzzleDist = def.muzzleOffset ?? 20;
-    const mx = originX + Math.cos(w.aimAngle) * muzzleDist;
-    const my = originY + Math.sin(w.aimAngle) * muzzleDist;
+    const flipY: 1 | -1 = Math.cos(w.aimAngle) < -0.05 ? -1 : 1;
+    const muzzle = computeMuzzleWorldOffset(w.defId, w.aimAngle, flipY, 1);
+    const mx = originX + muzzle.dx;
+    const my = originY + muzzle.dy;
 
     let projCount = tierStats.projectileCount ?? 1;
     let extraPierce = 0;
@@ -629,12 +670,28 @@ export class CombatSystem {
     const sfx =
       style === 'laser'
         ? 'laser_zap'
-        : style === 'pellet'
-          ? 'shotgun_blast'
-          : def.id === 'minigun'
-            ? 'minigun_burr'
-            : 'gunfire';
-    pools.emitAudio(sfx, 0.38, randRange(state, 0.92, 1.08));
+        : style === 'lightning'
+          ? 'lightning_zap'
+          : style === 'orb' || style === 'ghost' || style === 'medical'
+            ? 'wand_cast'
+            : style === 'pellet'
+              ? 'shotgun_blast'
+              : style === 'rocket'
+                ? 'rocket_launch'
+                : style === 'bolt' || style === 'stone' || style === 'shuriken'
+                  ? 'bow_twang'
+                  : def.id === 'minigun' || def.id === 'smg'
+                    ? 'smg_shot'
+                    : def.id === 'revolver'
+                      ? 'revolver_shot'
+                      : 'gunfire';
+    const fireVol =
+      sfx === 'smg_shot'
+        ? 0.72
+        : sfx === 'shotgun_blast' || sfx === 'rocket_launch'
+          ? 0.88
+          : 0.82;
+    pools.emitAudio(sfx, fireVol, randRange(state, 0.92, 1.08));
     void catalog;
   }
 

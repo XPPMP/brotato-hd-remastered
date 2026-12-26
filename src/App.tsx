@@ -213,14 +213,17 @@ export default function App() {
     lastAimModeRef.current = settings.aimMode;
     input.attach(host);
 
-    const onFirstInteract = () => {
-      audio.unlock();
-      if (lastMusicTrackRef.current) {
-        audio.playMusic(lastMusicTrackRef.current);
+    const onUserInteract = () => {
+      if (!audio.isRunning()) {
+        audio.unlock();
+        if (lastMusicTrackRef.current) {
+          audio.playMusic(lastMusicTrackRef.current);
+        }
       }
     };
-    window.addEventListener('pointerdown', onFirstInteract, { once: true });
-    window.addEventListener('keydown', onFirstInteract, { once: true });
+    window.addEventListener('pointerdown', onUserInteract, { passive: true });
+    window.addEventListener('keydown', onUserInteract, { passive: true });
+    window.addEventListener('touchstart', onUserInteract, { passive: true });
 
     let cancelled = false;
     let rafId = 0;
@@ -330,8 +333,9 @@ export default function App() {
       cancelled = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
-      window.removeEventListener('pointerdown', onFirstInteract);
-      window.removeEventListener('keydown', onFirstInteract);
+      window.removeEventListener('pointerdown', onUserInteract);
+      window.removeEventListener('keydown', onUserInteract);
+      window.removeEventListener('touchstart', onUserInteract);
       input.detach();
       audio.dispose();
       renderer.destroy();
@@ -651,26 +655,32 @@ export default function App() {
           hud={hud}
           getPreviewDeltas={getShopPreviewDeltas}
           onBuySlot={(idx) => {
+            audioRef.current?.unlock();
             simRef.current?.buyShopSlot(idx);
             syncHudNow();
           }}
           onToggleLockSlot={(idx) => {
+            audioRef.current?.unlock();
             simRef.current?.toggleLockShopSlot(idx);
             syncHudNow();
           }}
           onReroll={() => {
+            audioRef.current?.unlock();
             simRef.current?.rerollShop();
             syncHudNow();
           }}
           onCombineWeapon={(idx) => {
+            audioRef.current?.unlock();
             simRef.current?.combineWeapon(idx);
             syncHudNow();
           }}
           onRecycleWeapon={(idx) => {
+            audioRef.current?.unlock();
             simRef.current?.recycleWeapon(idx);
             syncHudNow();
           }}
           onNextWave={() => {
+            audioRef.current?.unlock();
             simRef.current?.startNextWave();
             syncHudNow();
           }}

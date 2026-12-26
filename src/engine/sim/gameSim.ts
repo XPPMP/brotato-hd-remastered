@@ -271,8 +271,8 @@ export class GameSim {
     s.isEndless = false;
     s.waveDuration = getWaveDuration(1, this.catalog);
     s.waveTimer = s.waveDuration;
-    s.spawnTimer = 0.25;
-    s.treeSpawnTimer = 6.0;
+    s.spawnTimer = 0.05;
+    s.treeSpawnTimer = 4.0;
     s.shopSlots = [];
     s.shopRerollCount = 0;
     s.shopRerollCost = computeShopRerollCost(s);
@@ -614,8 +614,10 @@ export class GameSim {
     const charDef = this.catalog.characters[s.characterId];
     if (!charDef) return false;
 
+    let usedFree = false;
     if (s.player.freeRerollsLeft > 0) {
       s.player.freeRerollsLeft -= 1;
+      usedFree = true;
     } else if (charDef.hpAsCurrency || charDef.specialFlags?.shopUsesMaxHp) {
       const hpCost = Math.max(1, Math.round(s.shopRerollCost / 6));
       if (s.player.maxHp - hpCost < 1) return false;
@@ -628,7 +630,9 @@ export class GameSim {
       s.telemetry.materialsSpent += s.shopRerollCost;
     }
 
-    s.shopRerollCount += 1;
+    if (!usedFree) {
+      s.shopRerollCount += 1;
+    }
     s.player.rerollsUsedThisWave += 1;
     s.telemetry.rerollsUsed += 1;
     refreshShop(s, this.catalog, getDangerConfig(s, this.catalog), false);
@@ -656,8 +660,8 @@ export class GameSim {
 
     s.waveDuration = getWaveDuration(s.wave, this.catalog);
     s.waveTimer = s.waveDuration;
-    s.spawnTimer = 0.25;
-    s.treeSpawnTimer = 5.5;
+    s.spawnTimer = 0.05;
+    s.treeSpawnTimer = 4.0;
     s.eliteSpawnedThisWave = false;
     s.bossesSpawnedThisWave = false;
     s.player.x = ARENA_WIDTH * 0.5;

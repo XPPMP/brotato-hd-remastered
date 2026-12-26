@@ -1,4 +1,4 @@
-import { Application, Container, Graphics, Sprite, Texture } from 'pixi.js';
+import { Container, Graphics, Sprite, Texture } from 'pixi.js';
 import type { Renderer } from 'pixi.js';
 import { MELEE_WEAPON_IDS } from '../sim/types';
 import type {
@@ -11,6 +11,7 @@ import type {
   WeaponId,
   WeaponInstance,
 } from '../sim/types';
+import { computeMuzzleWorldOffset, computeWeaponSlotOffset, getWeaponGeometry } from '../sim/weaponLayout';
 import { AssetLoader } from './assetLoader';
 import {
   HIT_FLASH_DURATION_SEC,
@@ -89,9 +90,11 @@ function isCosmeticId(id: string): id is CosmeticId {
 interface WeaponVisual {
   group: Container;
   aura: Sprite;
+  hand: Graphics;
   sprite: Sprite;
   muzzle: Sprite;
   slash: Graphics;
+  flipY: 1 | -1;
 }
 
 interface CosmeticVisual {
@@ -205,7 +208,14 @@ export class PotatoRenderer {
       aura.visible = false;
 
       const sprite = new Sprite();
-      sprite.anchor.set(0.28, 0.5);
+      sprite.anchor.set(0.28, 0.62);
+
+      const hand = new Graphics();
+      hand
+        .circle(0, 0, 5.2)
+        .fill({ color: 0xe6b57e })
+        .stroke({ width: 2.2, color: 0x0f0d14 });
+      hand.visible = false;
 
       const muzzle = new Sprite(this.glowTex);
       muzzle.anchor.set(0.5);
@@ -215,9 +225,9 @@ export class PotatoRenderer {
       const slash = new Graphics();
       slash.visible = false;
 
-      group.addChild(aura, slash, sprite, muzzle);
+      group.addChild(aura, slash, sprite, hand, muzzle);
       this.weaponsLayer.addChild(group);
-      this.weaponPool.push({ group, aura, sprite, muzzle, slash });
+      this.weaponPool.push({ group, aura, hand, sprite, muzzle, slash, flipY: 1 });
     }
     return this.weaponPool[idx];
   }
@@ -246,10 +256,11 @@ export class PotatoRenderer {
     const targetBodySize = player.radius * 3.1;
     const bodyScale = targetBodySize / baseTexW;
 
-    // Facing flipX: facing is radians (0 = right, PI = left)
-    const dirX = Math.cos(player.facing);
-    if (Math.abs(dirX) > 0.08) {
-      this.smoothFacingSign = dirX >= 0 ? 1 : -1;
+    // Facing flipX: sim stores player.facing as +1 (right) or -1 (left) sign
+    if (player.facing < 0) {
+      this.smoothFacingSign = -1;
+    } else if (player.facing > 0) {
+      this.smoothFacingSign = 1;
     }
 
     // Squash & stretch bounce driven by sim + gentle idle breathe
@@ -483,22 +494,21 @@ export class PotatoRenderer {
     weapons: WeaponInstance[],
     loader: AssetLoader,
     timeSec: number,
-    playerRadius: number,
+    _playerRadius: number,
     isPreview = false,
     playerX = 0,
     playerY = 0
   ): void {
     const count = weapons.length;
-    const dualRing = count > 6;
-    const innerCount = dualRing ? 6 : count;
 
     for (let i = 0; i < count; i++) {
       const w = weapons[i];
       const vis = this.getWeaponVisual(i);
       const tex = loader.getWeaponTexture(w.defId);
       const isMelee = MELEE_SET.has(w.defId);
+      const geom = getWeaponGeometry(w.defId);
 
-      // Compute ring slot position: single ring <=6, staggered dual ring 7-12 (Multitasker)
+      // Compute snug hand slot position (falling back to weaponLayout if sim orbit not set)
       let ox: number;
       let oy: number;
       const hasWorldOrbit =
@@ -512,50 +522,59 @@ export class PotatoRenderer {
         ox = relX;
         oy = relY;
       } else {
-        const isOuter = dualRing && i >= 6;
-        const ringIdx = isOuter ? i - 6 : i;
-        const ringTotal = isOuter ? count - 6 : innerCount;
-        const stagger = isOuter ? Math.PI / Math.max(1, ringTotal) : 0;
-        const baseAngle = w.orbitAngle ?? ((ringIdx / Math.max(1, ringTotal)) * Math.PI * 2 + stagger - Math.PI / 2);
-        const orbitR = (isOuter ? playerRadius + 44 : playerRadius + 24) * (isPreview ? 1.15 : 1);
-        ox = Math.cos(baseAngle) * orbitR;
-        oy = Math.sin(baseAngle) * orbitR * 0.85 + Math.sin(timeSec * 4.2 + i) * 2.5;
+        const slot = computeWeaponSlotOffset(i, count, w.aimAngle || 0, this.smoothFacingSign);
+        ox = slot.ox;
+        oy = slot.oy + Math.sin(timeSec * 4.2 + i) * 1.8;
       }
 
       const aim = w.aimAngle || 0;
       const cosA = Math.cos(aim);
       const sinA = Math.sin(aim);
 
-      // Melee thrust/swing kick vs ranged recoil kick
+      // Smooth vertical flip hysteresis prevents grip jumping around straight up/down
+      if (cosA < -0.12) vis.flipY = -1;
+      else if (cosA > 0.12) vis.flipY = 1;
+
+      // Melee thrust/swing kick vs ranged recoil kick (tighter so grip stays seated in hand)
       const swingP = Math.max(0, Math.min(1, w.swingProgress || 0));
       const recoil = Math.max(0, w.recoil || 0);
-      const thrustOffset = isMelee ? Math.sin(swingP * Math.PI) * 38 : -recoil * 14;
+      const thrustOffset = isMelee ? Math.sin(swingP * Math.PI) * 34 : -recoil * 9;
       const swingArcRot = isMelee && swingP > 0 ? Math.sin(swingP * Math.PI) * 0.35 : 0;
 
       vis.group.visible = true;
       vis.group.position.set(ox + cosA * thrustOffset, oy + sinA * thrustOffset);
       vis.group.rotation = aim + swingArcRot;
 
-      const targetW = (isMelee ? 46 : 44) * (isPreview ? 1.05 : 1);
-      const wScale = targetW / Math.max(1, tex.width);
+      const scaleMult = isPreview ? 1.05 : 1;
+      const targetW = geom.targetW * scaleMult;
+      const texW = Math.max(1, tex.width);
+      const texH = Math.max(1, tex.height);
+      const wScale = targetW / texW;
+      const targetH = texH * wScale;
+
       vis.sprite.texture = tex;
-      vis.sprite.scale.set(wScale, cosA < -0.05 ? -wScale : wScale);
+      vis.sprite.anchor.set(geom.gripX, geom.gripY);
+      vis.sprite.scale.set(wScale, vis.flipY * wScale);
       vis.sprite.tint = w.cursed ? 0xf5d0fe : (TIER_TINTS[w.tier] ?? 0xffffff);
 
-      // Cursed weapon pulsing purple aura
+      // Subtle floating potato hand nub on extra slots so triggers visibly sit in a hand
+      vis.hand.visible = count >= 3 && i >= 2;
+
+      // Cursed weapon pulsing purple aura centered on weapon silhouette
       if (w.cursed) {
         vis.aura.visible = true;
-        vis.aura.position.set(targetW * 0.25, 0);
+        vis.aura.position.set((0.5 - geom.gripX) * targetW, (0.5 - geom.gripY) * targetH * vis.flipY);
         vis.aura.scale.set(0.56 + Math.sin(timeSec * 7.2 + i) * 0.08);
         vis.aura.alpha = 0.56 + Math.sin(timeSec * 6.0 + i) * 0.16;
       } else {
         vis.aura.visible = false;
       }
 
-      // Ranged muzzle flash on recoil peak
+      // Ranged muzzle flash aligned precisely with barrel tip
       if (!isMelee && recoil > 0.35) {
+        const muzzle = computeMuzzleWorldOffset(w.defId, 0, vis.flipY, scaleMult);
         vis.muzzle.visible = true;
-        vis.muzzle.position.set(targetW * 0.72, 0);
+        vis.muzzle.position.set(muzzle.localX, muzzle.localY);
         const mScale = (0.38 + recoil * 0.48) * (w.cursed ? 1.15 : 1);
         vis.muzzle.scale.set(mScale);
         vis.muzzle.tint = w.cursed ? 0xe879f9 : 0xfef08a;
@@ -615,9 +634,157 @@ export class PotatoRenderer {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Lightweight HTML5 2D Canvas Preview (avoids creating a second WebGL context */
+/* or calling PixiJS Application.destroy(true) which wipes global batch pools) */
+/* -------------------------------------------------------------------------- */
+
+interface CanvasAtlasRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface CanvasAtlasFrame {
+  img: HTMLImageElement;
+  rect: CanvasAtlasRect;
+  rotated: boolean;
+}
+
+type ManifestAtlasEntry =
+  | string
+  | { name?: string; json?: string; data?: string; image?: string };
+
+const CANVAS_ATLAS_BASE = '/assets/atlases/';
+let canvasAtlasCache: Map<string, CanvasAtlasFrame> | null = null;
+let canvasAtlasPromise: Promise<Map<string, CanvasAtlasFrame>> | null = null;
+
+function resolvePreviewAtlasUrl(rawPath: string, baseDir = CANVAS_ATLAS_BASE): string {
+  if (!rawPath) return '';
+  if (rawPath.startsWith('/') || /^https?:\/\//i.test(rawPath)) return rawPath;
+  return `${baseDir}${rawPath.replace(/^\.?\//, '')}`;
+}
+
+function loadImage(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+function getCanvasAtlasIndex(): Promise<Map<string, CanvasAtlasFrame>> {
+  if (canvasAtlasCache) return Promise.resolve(canvasAtlasCache);
+  if (canvasAtlasPromise) return canvasAtlasPromise;
+
+  canvasAtlasPromise = (async () => {
+    const map = new Map<string, CanvasAtlasFrame>();
+    try {
+      const manifestRes = await fetch(`${CANVAS_ATLAS_BASE}manifest.json`);
+      if (manifestRes.ok) {
+        const manifest = (await manifestRes.json()) as {
+          atlases?: ManifestAtlasEntry[] | Record<string, ManifestAtlasEntry>;
+        };
+        const rawAtlases = manifest.atlases;
+        const list: ManifestAtlasEntry[] = Array.isArray(rawAtlases)
+          ? rawAtlases
+          : rawAtlases && typeof rawAtlases === 'object'
+            ? Object.values(rawAtlases)
+            : [];
+
+        await Promise.all(
+          list.map(async (entry) => {
+            const rawJson =
+              typeof entry === 'string'
+                ? entry.endsWith('.json')
+                  ? entry
+                  : `${entry}.json`
+                : entry.data || entry.json || (entry.name ? `${entry.name}.json` : '');
+            const jsonUrl = resolvePreviewAtlasUrl(rawJson, CANVAS_ATLAS_BASE);
+            if (!jsonUrl) return;
+            const res = await fetch(jsonUrl);
+            if (!res.ok) return;
+            const sheet = (await res.json()) as {
+              frames?: Record<string, { frame: CanvasAtlasRect; rotated?: boolean }>;
+              meta?: { image?: string };
+            };
+            const dir = jsonUrl.slice(0, jsonUrl.lastIndexOf('/') + 1);
+            const rawImage = (typeof entry === 'object' && entry.image) || sheet.meta?.image || '';
+            const imageUrl = resolvePreviewAtlasUrl(rawImage, dir);
+            if (!imageUrl || !sheet.frames) return;
+            const img = await loadImage(imageUrl);
+            if (!img) return;
+            for (const [key, data] of Object.entries(sheet.frames)) {
+              const normalized = key.replace(/\.(png|webp|jpg)$/i, '');
+              const frameObj: CanvasAtlasFrame = {
+                img,
+                rect: data.frame,
+                rotated: Boolean(data.rotated),
+              };
+              map.set(key, frameObj);
+              map.set(normalized, frameObj);
+            }
+          })
+        );
+      }
+    } catch {
+      // Fall back to clean silhouette drawing while/if atlases are unavailable.
+    }
+    canvasAtlasCache = map;
+    return map;
+  })();
+
+  return canvasAtlasPromise;
+}
+
+function drawAtlasFrame(
+  ctx: CanvasRenderingContext2D,
+  frame: CanvasAtlasFrame,
+  drawW: number,
+  drawH: number,
+  anchorX = 0.5,
+  anchorY = 0.5
+): void {
+  const { img, rect, rotated } = frame;
+  if (!img.complete || img.naturalWidth === 0) return;
+  ctx.save();
+  if (rotated) {
+    ctx.rotate(-Math.PI / 2);
+    ctx.drawImage(img, rect.x, rect.y, rect.h, rect.w, -drawH * anchorY, -drawW * anchorX, drawH, drawW);
+  } else {
+    ctx.drawImage(img, rect.x, rect.y, rect.w, rect.h, -drawW * anchorX, -drawH * anchorY, drawW, drawH);
+  }
+  ctx.restore();
+}
+
+function drawRadialGlow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  innerColor: string,
+  alpha: number
+): void {
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  const grad = ctx.createRadialGradient(x, y, radius * 0.08, x, y, radius);
+  grad.addColorStop(0, innerColor);
+  grad.addColorStop(0.5, 'rgba(168, 85, 247, 0.35)');
+  grad.addColorStop(1, 'rgba(107, 33, 168, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 /**
- * Mounts a live animated PixiJS potato wearing all equipped cosmetics/weapons inside
- * any React container (`ShopScreen` and `RunSetupModal`).
+ * Mounts a live animated HTML5 2D Canvas potato wearing all equipped cosmetics/weapons inside
+ * any React container (`ShopScreen` and `RunSetupModal`). Uses zero extra WebGL contexts so it
+ * can mount and unmount freely without touching PixiJS's primary renderer or batch pools.
  */
 export function mountPotatoPreview(
   container: HTMLElement,
@@ -625,85 +792,277 @@ export function mountPotatoPreview(
 ): PotatoPreviewController {
   let state: PotatoPreviewOptions = { ...opts };
   let destroyed = false;
-  let app: Application | null = null;
-  let potato: PotatoRenderer | null = null;
+  let rafId = 0;
+  let atlas = canvasAtlasCache;
+  let lastTs = performance.now();
   let timeSec = 0;
 
   const width = Math.max(80, opts.width ?? (container.clientWidth || 200));
   const height = Math.max(80, opts.height ?? (container.clientHeight || 200));
-  const loader = new AssetLoader();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-  const init = async () => {
-    const nextApp = new Application();
-    try {
-      await nextApp.init({
-        width,
-        height,
-        backgroundAlpha: 0,
-        antialias: true,
-        preference: 'webgl',
-        resolution: Math.min(window.devicePixelRatio || 1, 2),
-        autoDensity: true,
-      });
-    } catch {
-      return;
-    }
-    if (destroyed) {
-      nextApp.destroy(true, { children: true });
-      return;
-    }
-    app = nextApp;
-    const canvas = nextApp.canvas as HTMLCanvasElement;
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.display = 'block';
-    canvas.style.pointerEvents = 'none';
-    container.innerHTML = '';
-    container.appendChild(canvas);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  canvas.style.display = 'block';
+  canvas.style.pointerEvents = 'none';
+  container.innerHTML = '';
+  container.appendChild(canvas);
 
-    // Ensure loader has a renderer to generate immediate fallbacks and load atlases if not loaded yet
-    void loader.load(nextApp.renderer);
+  const ctx = canvas.getContext('2d');
 
-    potato = new PotatoRenderer(nextApp.renderer, state.cosmeticSpecs);
-    const scale = state.scale ?? Math.min(width, height) / 195;
-    potato.container.scale.set(scale);
-    potato.container.position.set(width / 2, height / 2 + 4);
-    nextApp.stage.addChild(potato.container);
-
-    // Soft spotlight ellipse underneath preview potato
-    const shadow = new Graphics();
-    shadow.ellipse(width / 2, height / 2 + 54 * scale, 42 * scale, 13 * scale).fill({ color: 0x05060b, alpha: 0.48 });
-    nextApp.stage.addChildAt(shadow, 0);
-
-    nextApp.ticker.add((ticker) => {
-      if (destroyed || !potato) return;
-      timeSec += ticker.deltaMS / 1000;
-      const curScale = state.scale ?? Math.min(width, height) / 195;
-      potato.container.scale.set(curScale);
-      potato.container.position.set(width / 2, height / 2 + 4);
-      potato.updatePreview(state, loader, timeSec);
+  if (!atlas) {
+    void getCanvasAtlasIndex().then((loaded) => {
+      if (!destroyed) {
+        atlas = loaded;
+      }
     });
+  }
+
+  const renderFrame = (now: number) => {
+    if (destroyed || !ctx) return;
+    const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
+    lastTs = now;
+    timeSec += dt;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const curScale = state.scale ?? Math.min(width, height) / 195;
+    const cx = width / 2;
+    const cy = height / 2 + 4;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(curScale, curScale);
+
+    // 1. Soft spotlight ellipse underneath preview potato
+    ctx.save();
+    ctx.fillStyle = 'rgba(5, 6, 11, 0.48)';
+    ctx.beginPath();
+    ctx.ellipse(0, 54, 42, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const items = state.items ?? [];
+    const weapons = state.showWeapons !== false ? (state.weapons ?? []) : [];
+    const anyCursed = items.some((it) => it.cursed) || weapons.some((w) => w.cursed);
+
+    // 2. Pulsing purple cursed aura behind potato
+    if (anyCursed) {
+      drawRadialGlow(
+        ctx,
+        0,
+        0,
+        74 + Math.sin(timeSec * 4.2) * 5,
+        'rgba(232, 121, 249, 0.55)',
+        0.5 + Math.sin(timeSec * 5.0) * 0.14
+      );
+    }
+
+    // Collect & slot-sort equipped cosmetics
+    const sortedCos: Array<{ id: CosmeticId; spec: CosmeticSpec; cursed: boolean }> = [];
+    const orbitCos: Array<{ id: CosmeticId; spec: CosmeticSpec; cursed: boolean }> = [];
+    const seen = new Set<CosmeticId>();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!isCosmeticId(it.defId) || seen.has(it.defId)) continue;
+      seen.add(it.defId);
+      const spec = state.cosmeticSpecs?.[it.defId] ?? DEFAULT_COSMETIC_SPECS[it.defId];
+      if (spec.slot === 'orbit') {
+        orbitCos.push({ id: it.defId, spec, cursed: Boolean(it.cursed) });
+      } else {
+        sortedCos.push({ id: it.defId, spec, cursed: Boolean(it.cursed) });
+      }
+    }
+    sortedCos.sort((a, b) => {
+      const sDiff = SLOT_ORDER[a.spec.slot] - SLOT_ORDER[b.spec.slot];
+      return sDiff !== 0 ? sDiff : a.spec.zOrder - b.spec.zOrder;
+    });
+
+    const targetBodySize = 90;
+    const unitScale = targetBodySize / 68;
+    const breathe = Math.sin(timeSec * 3.4);
+
+    const drawCosmetic = (entry: { id: CosmeticId; spec: CosmeticSpec; cursed: boolean }, idx: number) => {
+      const x = entry.spec.offsetX * unitScale;
+      const y = (entry.spec.offsetY - 10) * unitScale;
+      if (entry.cursed) {
+        drawRadialGlow(ctx, x, y, 28 * entry.spec.scale * unitScale, 'rgba(217, 70, 239, 0.55)', 0.5);
+      }
+      const frame = atlas?.get(entry.spec.spriteKey) ?? atlas?.get(`cos_${entry.id}`);
+      if (!frame) return;
+      const drawW = 96 * entry.spec.scale * unitScale * 0.72;
+      const ratio = frame.rect.h / Math.max(1, frame.rect.w);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(entry.spec.rotation ?? 0);
+      drawAtlasFrame(ctx, frame, drawW, drawW * ratio, entry.spec.anchorX ?? 0.5, entry.spec.anchorY ?? 0.5);
+      ctx.restore();
+      void idx;
+    };
+
+    // 3. Animated potato rig (back cosmetics + body + front cosmetics)
+    ctx.save();
+    ctx.translate(0, 12 + breathe * 2.5);
+    ctx.scale(1 + breathe * 0.025, 1 - breathe * 0.025);
+
+    for (let i = 0; i < sortedCos.length; i++) {
+      if (sortedCos[i].spec.slot === 'back') drawCosmetic(sortedCos[i], i);
+    }
+
+    const frameIdx = Math.floor(timeSec * 4.5) % 4;
+    const bodyFrame =
+      atlas?.get(`char_${state.characterId}_f${frameIdx}`) ??
+      atlas?.get(`char_${state.characterId}_f0`);
+    if (bodyFrame) {
+      const bodyRatio = bodyFrame.rect.h / Math.max(1, bodyFrame.rect.w);
+      drawAtlasFrame(ctx, bodyFrame, targetBodySize, targetBodySize * bodyRatio, 0.5, 0.62);
+    } else {
+      ctx.save();
+      ctx.fillStyle = '#d9a066';
+      ctx.strokeStyle = '#0f0d14';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(0, -10, 32, 38, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f0d14';
+      ctx.beginPath();
+      ctx.arc(-10, -14, 3.5, 0, Math.PI * 2);
+      ctx.arc(10, -14, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    for (let i = 0; i < sortedCos.length; i++) {
+      if (sortedCos[i].spec.slot !== 'back') drawCosmetic(sortedCos[i], i);
+    }
+    ctx.restore();
+
+    // 4. Equipped weapons using exact grip anchors and snug slots
+    const wCount = weapons.length;
+    for (let i = 0; i < wCount; i++) {
+      const w = weapons[i];
+      const geom = getWeaponGeometry(w.defId);
+      const slot = computeWeaponSlotOffset(i, wCount, 0, 1);
+      const ox = slot.ox * (wCount === 1 ? 1.08 : 1);
+      const oy = slot.oy + Math.sin(timeSec * 4.2 + i) * 1.8;
+      const aimAngle = slot.restAngle + Math.sin(timeSec * 1.8 + i) * 0.14;
+      const flipY: 1 | -1 = Math.cos(aimAngle) < -0.1 ? -1 : 1;
+      const drawW = geom.targetW * 1.05;
+      const drawH = drawW * geom.aspectRatio;
+
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.rotate(aimAngle);
+
+      if (w.cursed) {
+        drawRadialGlow(
+          ctx,
+          (0.5 - geom.gripX) * drawW,
+          (0.5 - geom.gripY) * drawH * flipY,
+          30 + Math.sin(timeSec * 6.5 + i) * 3,
+          'rgba(232, 121, 249, 0.6)',
+          0.6
+        );
+      }
+
+      const wFrame = atlas?.get(`wpn_${w.defId}`);
+      if (wFrame) {
+        ctx.save();
+        ctx.scale(1, flipY);
+        const fRatio = wFrame.rect.h / Math.max(1, wFrame.rect.w);
+        drawAtlasFrame(ctx, wFrame, drawW, drawW * fRatio, geom.gripX, geom.gripY);
+        ctx.restore();
+      }
+
+      if (wCount >= 3 && i >= 2) {
+        ctx.fillStyle = '#e6b57e';
+        ctx.strokeStyle = '#0f0d14';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 5. Orbiting pets
+    for (let i = 0; i < orbitCos.length; i++) {
+      const entry = orbitCos[i];
+      const radius = (entry.spec.orbitRadius ?? 56) * unitScale;
+      const speed = entry.spec.orbitSpeed ?? 1.8;
+      const phase = (i / Math.max(1, orbitCos.length)) * Math.PI * 2;
+      const angle = timeSec * speed + phase;
+      const ox = Math.cos(angle) * radius;
+      const oy = Math.sin(angle) * radius * 0.65 - 6 + Math.sin(timeSec * 5 + i) * 4;
+      if (entry.cursed || entry.id === 'fairy_pet') {
+        drawRadialGlow(
+          ctx,
+          ox,
+          oy,
+          entry.cursed ? 24 : 18,
+          entry.cursed ? 'rgba(192, 132, 252, 0.6)' : 'rgba(249, 168, 212, 0.4)',
+          entry.cursed ? 0.55 : 0.35
+        );
+      }
+      const pFrame = atlas?.get(entry.spec.spriteKey) ?? atlas?.get(`cos_${entry.id}`);
+      if (pFrame) {
+        const drawW = 96 * entry.spec.scale * unitScale * 0.72;
+        const pRatio = pFrame.rect.h / Math.max(1, pFrame.rect.w);
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.rotate(Math.sin(timeSec * 4 + i) * 0.08);
+        ctx.scale(Math.cos(angle) < 0 ? -1 : 1, 1);
+        drawAtlasFrame(ctx, pFrame, drawW, drawW * pRatio, 0.5, 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 6. Optional Tardigrade shield bubble
+    if (state.showShield) {
+      const r = 46 + Math.sin(timeSec * 4.5) * 1.8;
+      ctx.save();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const start = timeSec * 1.1;
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.78)';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, r - 4, start, start + 0.9);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+    rafId = requestAnimationFrame(renderFrame);
   };
 
-  void init();
+  rafId = requestAnimationFrame(renderFrame);
 
   return {
     update: (next: Partial<PotatoPreviewOptions>) => {
       state = { ...state, ...next };
-      if (potato && next.cosmeticSpecs) {
-        potato.setCosmeticSpecs(next.cosmeticSpecs);
-      }
     },
     destroy: () => {
       destroyed = true;
-      if (potato) {
-        potato.destroy();
-        potato = null;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
       }
-      loader.destroy();
-      if (app) {
-        app.destroy(true, { children: true });
-        app = null;
+      if (canvas.parentNode === container) {
+        container.removeChild(canvas);
       }
     },
   };

@@ -28,6 +28,7 @@ import {
   type WeaponClass,
   type WeaponInstance,
 } from '../engine/sim/types';
+import { computeWeaponRecycleValue } from '../engine/sim/shop';
 import { mountPotatoPreview, type PotatoPreviewController } from '../engine/render/potatoRenderer';
 import type { Locale, TranslationDict } from '../i18n/types';
 import { SpriteIcon } from './SpriteIcon';
@@ -174,9 +175,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
 
   const getRecycleValue = (w: WeaponInstance) => {
     const def = WEAPON_BY_ID[w.defId];
-    if (!def) return 0;
-    const base = def.tiers[w.tier]?.basePrice ?? 15;
-    return Math.max(1, Math.floor(base * 0.25));
+    return computeWeaponRecycleValue(w, def, hud.items);
   };
 
   const canBuySlot = (slot: ShopSlot) => {
@@ -270,7 +269,9 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
             type="button"
             disabled={!canReroll}
             onClick={onReroll}
-            className="ink-btn rounded-xl bg-amber-400 text-slate-950 font-black text-sm px-3.5 py-2.5 flex items-center gap-1.5"
+            className={`ink-btn rounded-xl text-slate-950 font-black text-sm px-3.5 py-2.5 flex items-center gap-1.5 ${
+              hud.freeRerollsLeft > 0 ? 'bg-emerald-400' : 'bg-amber-400'
+            }`}
           >
             <RefreshCw className="w-4 h-4" />
             <span>{t.ui.reroll}</span>

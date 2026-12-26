@@ -25,12 +25,27 @@ import { STAT_KEYS } from './types';
 
 export const SHOP_SIZE = 4;
 
-export function rollTierForWave(wave: number, luck: number, state: SimState): Tier {
+/**
+ * Returns the completed wave index used for shop tier odds, reroll scaling, and item inflation.
+ * `advancePostWavePhase()` increments `state.wave` before opening the shop, so Wave 1's shop is 1.
+ */
+export function getShopWave(state: Pick<SimState, 'wave'>): number {
+  return Math.max(1, state.wave - 1);
+}
+
+export function rollTierForWave(shopWave: number, luck: number, state: SimState): Tier {
   const luckBonus = Math.max(0, luck) * 0.004;
   const r = nextRandom(state);
-  const t4Chance = wave >= 8 ? Math.min(0.38, (wave - 7) * 0.03 + luckBonus * 0.4) : 0;
-  const t3Chance = wave >= 4 ? Math.min(0.45, (wave - 3) * 0.05 + luckBonus * 0.7) : 0;
-  const t2Chance = wave >= 2 ? Math.min(0.55, 0.15 + wave * 0.04 + luckBonus) : 0.06 + luckBonus * 0.5;
+  const t4Chance =
+    shopWave >= 8
+      ? Math.min(0.08 + luckBonus * 0.5, (shopWave - 7) * 0.008 + luckBonus * 0.15)
+      : 0;
+  const t3Chance =
+    shopWave >= 4
+      ? Math.min(0.25 + luckBonus * 0.8, (shopWave - 3) * 0.02 + luckBonus * 0.3)
+      : 0;
+  const t2Chance =
+    shopWave >= 2 ? Math.min(0.6, (shopWave - 1) * 0.06 + luckBonus * 0.6) : 0;
   if (r < t4Chance) return 4;
   if (r < t4Chance + t3Chance) return 3;
   if (r < t4Chance + t3Chance + t2Chance) return 2;
@@ -38,25 +53,29 @@ export function rollTierForWave(wave: number, luck: number, state: SimState): Ti
 }
 
 export function computeShopRerollCost(state: SimState): number {
+  const w = getShopWave(state);
   const spyglassCount = getItemCount(state.player.items, 'spyglass');
-  const discount = Math.min(0.75, spyglassCount * 0.25);
-  const base = Math.max(2, Math.round((2 + state.wave) * (1 + 0.5 * state.shopRerollCount)));
-  return Math.max(1, Math.round(base * (1 - discount)));
+  const discount = Math.min(0.9, spyglassCount * 0.25);
+  const inc = Math.max(1, Math.floor(0.4 * w));
+  const first = Math.max(1, Math.floor(0.75 * w) + inc);
+  const raw = first + inc * state.shopRerollCount;
+  return Math.max(1, Math.round(raw * (1 - discount)));
 }
 
 export function computeSlotPrice(
   basePrice: number,
-  wave: number,
+  shopWave: number,
   charDef: CharacterDef,
   items: readonly OwnedItemInstance[],
   cursed: boolean
 ): number {
   const couponCount = getItemCount(items, 'coupon');
   const couponMult = Math.max(0.5, 1 - couponCount * 0.05);
-  const waveMult = 1 + 0.08 * Math.max(0, wave - 1);
+  const w = Math.max(1, shopWave);
+  const rawPrice = basePrice + w + basePrice * 0.1 * w;
   const charMult = charDef.shopPriceMult ?? 1;
   const cursePriceMult = cursed ? 1.15 : 1;
-  const matPrice = Math.max(5, Math.round(basePrice * waveMult * couponMult * charMult * cursePriceMult));
+  const matPrice = Math.max(5, Math.round(rawPrice * couponMult * charMult * cursePriceMult));
   if (characterUsesHpCurrency(charDef)) {
     return Math.max(1, Math.round(matPrice / 6));
   }
@@ -98,6 +117,8 @@ export function refreshShop(
   const charDef = catalog.characters[state.characterId];
   if (!charDef) return;
 
+  const shopWave = getShopWave(state);
+
   if (isBetweenWaves) {
     state.shopRerollCount = 0;
     state.player.rerollsUsedThisWave = 0;
@@ -107,34 +128,70 @@ export function refreshShop(
     applyFishHookBetweenWaves(state, catalog);
   }
 
+  // Track previous unlocked unpurchased offers so rerolls avoid repeating what was just shown
+  const previousKeys = new Set<string>();
+  if (!isBetweenWaves) {
+    for (let i = 0; i < state.shopSlots.length; i++) {
+      const existing = state.shopSlots[i];
+      if (existing && !existing.locked && !existing.purchased) {
+        previousKeys.add(`${existing.kind}:${existing.defId}`);
+      }
+    }
+  }
+
   const noWeapons = Boolean(charDef.cannotBuyWeapons || charDef.maxWeapons === 0);
   const curseRollChance = Math.min(
     0.5,
     Math.max(0, state.player.computedStats.curse * 0.01 + dangerCfg.cursedItemBonus)
   );
 
-  // Preserve locked unpurchased slots
+  // Preserve locked unpurchased slots (keeping their exact locked price with zero re-inflation)
   const newSlots: ShopSlot[] = new Array(SHOP_SIZE);
-  let weaponCount = 0;
+  const usedKeys = new Set<string>();
+  const unlockedIndices: number[] = [];
+  let lockedWeapons = 0;
 
   for (let i = 0; i < SHOP_SIZE; i++) {
     const existing = state.shopSlots[i];
     if (existing && existing.locked && !existing.purchased) {
       newSlots[i] = existing;
-      if (existing.kind === 'weapon') weaponCount++;
+      usedKeys.add(`${existing.kind}:${existing.defId}`);
+      if (existing.kind === 'weapon') lockedWeapons++;
     } else {
-      const wantWeapon =
-        !noWeapons && (weaponCount === 0 || (i < 2 && nextRandom(state) < 0.55));
-      const slot = generateShopSlot(
-        i,
-        wantWeapon,
-        state,
-        catalog,
-        charDef,
-        curseRollChance
-      );
-      newSlots[i] = slot;
-      if (slot.kind === 'weapon') weaponCount++;
+      unlockedIndices.push(i);
+    }
+  }
+
+  // Authentic Brotato weapon guarantees: W1-2 >= 2 weapons, W3-5 >= 1 weapon
+  const minWeapons = noWeapons ? 0 : shopWave <= 2 ? 2 : shopWave <= 5 ? 1 : 0;
+  let remainingWeaponGuarantee = Math.max(0, minWeapons - lockedWeapons);
+  const openSlotChance = state.player.weapons.length < charDef.maxWeapons ? 0.45 : 0.3;
+
+  for (let idx = 0; idx < unlockedIndices.length; idx++) {
+    const slotIdx = unlockedIndices[idx];
+    const remainingSlots = unlockedIndices.length - idx;
+    const mustBeWeapon = !noWeapons && remainingWeaponGuarantee >= remainingSlots;
+    const wantWeapon =
+      !noWeapons &&
+      (mustBeWeapon ||
+        remainingWeaponGuarantee > 0 ||
+        nextRandom(state) < openSlotChance);
+
+    const slot = generateShopSlot(
+      slotIdx,
+      wantWeapon,
+      shopWave,
+      state,
+      catalog,
+      charDef,
+      curseRollChance,
+      usedKeys,
+      previousKeys
+    );
+    newSlots[slotIdx] = slot;
+    usedKeys.add(`${slot.kind}:${slot.defId}`);
+    if (slot.kind === 'weapon' && remainingWeaponGuarantee > 0) {
+      remainingWeaponGuarantee--;
     }
   }
 
@@ -145,32 +202,68 @@ export function refreshShop(
 function generateShopSlot(
   index: number,
   wantWeapon: boolean,
+  shopWave: number,
   state: SimState,
   catalog: SimCatalog,
   charDef: CharacterDef,
-  curseRollChance: number
+  curseRollChance: number,
+  usedKeys: Set<string>,
+  previousKeys: Set<string>
 ): ShopSlot {
-  const tier = rollTierForWave(state.wave, state.player.computedStats.luck, state);
+  const tier = rollTierForWave(shopWave, state.player.computedStats.luck, state);
 
   if (wantWeapon && catalog.weaponList.length > 0) {
-    const candidates = catalog.weaponList.filter((w) => {
+    const allowed = catalog.weaponList.filter((w) => {
       if (charDef.allowedCategories && charDef.allowedCategories.length > 0) {
         if (!charDef.allowedCategories.includes(w.category)) return false;
       }
+      return true;
+    });
+    const baseAllowed = allowed.length > 0 ? allowed : catalog.weaponList;
+
+    const byMinTier = baseAllowed.filter((w) => {
       const minTier =
         typeof w.specialParams?.minTier === 'number' ? w.specialParams.minTier : 1;
       return minTier <= tier;
     });
-    const list =
-      candidates.length > 0
-        ? candidates
-        : catalog.weaponList.filter(
-            (w) =>
-              !charDef.allowedCategories ||
-              charDef.allowedCategories.length === 0 ||
-              charDef.allowedCategories.includes(w.category)
-          );
-    const finalPool = list.length > 0 ? list : catalog.weaponList;
+    const tierEligible = byMinTier.length > 0 ? byMinTier : baseAllowed;
+
+    const noDup = tierEligible.filter((w) => !usedKeys.has(`weapon:${w.id}`));
+    const noDupBase = noDup.length > 0 ? noDup : tierEligible;
+    const noRepeat = noDupBase.filter((w) => !previousKeys.has(`weapon:${w.id}`));
+    const eligiblePool = noRepeat.length > 0 ? noRepeat : noDupBase;
+
+    // Authentic Brotato synergy weighting: 20% owned weapon, 15% owned weapon class
+    let finalPool = eligiblePool;
+    if (state.player.weapons.length > 0) {
+      const ownedIds = new Set<WeaponId>();
+      const ownedClasses = new Set<string>();
+      for (let i = 0; i < state.player.weapons.length; i++) {
+        const ow = state.player.weapons[i];
+        ownedIds.add(ow.defId);
+        const oDef = catalog.weapons[ow.defId];
+        if (oDef) {
+          for (let c = 0; c < oDef.classes.length; c++) {
+            ownedClasses.add(oDef.classes[c]);
+          }
+        }
+      }
+      const synergyRoll = nextRandom(state);
+      if (synergyRoll < 0.2) {
+        const ownedMatches = eligiblePool.filter((w) => ownedIds.has(w.id));
+        if (ownedMatches.length > 0) {
+          finalPool = ownedMatches;
+        }
+      } else if (synergyRoll < 0.35) {
+        const classMatches = eligiblePool.filter((w) =>
+          w.classes.some((cls) => ownedClasses.has(cls))
+        );
+        if (classMatches.length > 0) {
+          finalPool = classMatches;
+        }
+      }
+    }
+
     const def = finalPool[Math.floor(nextRandom(state) * finalPool.length)];
     const minTier =
       typeof def.specialParams?.minTier === 'number' ? def.specialParams.minTier : 1;
@@ -184,7 +277,7 @@ function generateShopSlot(
       tier: finalTier,
       price: computeSlotPrice(
         def.tiers[finalTier].basePrice,
-        state.wave,
+        shopWave,
         charDef,
         state.player.items,
         cursed
@@ -203,14 +296,15 @@ function generateShopSlot(
     return true;
   });
 
-  // Prefer matching tier, fallback to any eligible
-  const tierItems = eligibleItems.filter((i) => i.tier === tier);
-  const pool =
-    tierItems.length > 0
-      ? tierItems
-      : eligibleItems.length > 0
-        ? eligibleItems
-        : catalog.itemList;
+  const baseItems = eligibleItems.length > 0 ? eligibleItems : catalog.itemList;
+  const noDupItems = baseItems.filter((item) => !usedKeys.has(`item:${item.id}`));
+  const noDupBase = noDupItems.length > 0 ? noDupItems : baseItems;
+  const noRepeatItems = noDupBase.filter((item) => !previousKeys.has(`item:${item.id}`));
+  const freshItems = noRepeatItems.length > 0 ? noRepeatItems : noDupBase;
+
+  // Prefer matching tier, fallback to any eligible non-duplicate item
+  const tierItems = freshItems.filter((i) => i.tier === tier);
+  const pool = tierItems.length > 0 ? tierItems : freshItems;
   const item = pool[Math.floor(nextRandom(state) * pool.length)];
   const cursed = item.cursedEligible !== false && nextRandom(state) < curseRollChance;
   const curseMult = cursed ? rollCurseMultiplier(state) : 1;
@@ -220,7 +314,7 @@ function generateShopSlot(
     kind: 'item',
     defId: item.id,
     tier: item.tier,
-    price: computeSlotPrice(item.basePrice, state.wave, charDef, state.player.items, cursed),
+    price: computeSlotPrice(item.basePrice, shopWave, charDef, state.player.items, cursed),
     cursed,
     curseMult,
     locked: false,
@@ -334,6 +428,13 @@ export function buyShopSlot(
   slot.purchased = true;
   slot.locked = false;
   if (slot.cursed) state.telemetry.cursedItemsBought += 1;
+  // Authentic Brotato mechanic: buying all 4 shop slots awards a free reroll
+  if (
+    state.shopSlots.length === SHOP_SIZE &&
+    state.shopSlots.every((s) => s.purchased)
+  ) {
+    state.player.freeRerollsLeft += 1;
+  }
   recomputeStats();
   return true;
 }
@@ -396,6 +497,22 @@ export function combineWeapon(
   return true;
 }
 
+export function computeWeaponRecycleValue(
+  weapon: Pick<WeaponInstance, 'tier'>,
+  weaponDef: WeaponDef | undefined,
+  items: readonly Pick<OwnedItemInstance, 'defId' | 'count'>[]
+): number {
+  const basePrice = weaponDef ? weaponDef.tiers[weapon.tier].basePrice : 20;
+  let recycleMachine = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].defId === 'recycling_machine') {
+      recycleMachine += items[i].count;
+    }
+  }
+  const rate = Math.min(0.95, 0.25 + recycleMachine * 0.35);
+  return Math.max(1, Math.round(basePrice * rate));
+}
+
 export function recycleWeapon(
   state: SimState,
   slotIndex: number,
@@ -410,10 +527,7 @@ export function recycleWeapon(
     return false;
   }
   const def = catalog.weapons[w.defId];
-  const basePrice = def ? def.tiers[w.tier].basePrice : 20;
-  const recycleMachine = getItemCount(state.player.items, 'recycling_machine');
-  const rate = Math.min(0.95, 0.25 + recycleMachine * 0.35);
-  const refund = Math.max(1, Math.round(basePrice * rate));
+  const refund = computeWeaponRecycleValue(w, def, state.player.items);
 
   weapons.splice(slotIndex, 1);
   state.player.materials += refund;

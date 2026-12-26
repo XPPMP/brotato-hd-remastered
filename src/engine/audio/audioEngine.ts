@@ -8,8 +8,19 @@ const MUSIC_URLS: Record<MusicTrackId, string> = {
   boss: '/assets/audio/bgm_boss.mp3',
 };
 
-const MAX_CONCURRENT_VOICES = 12;
+const MAX_CONCURRENT_VOICES = 20;
 const CROSSFADE_SEC = 0.85;
+// Trim mastered Lyria 4 BGM down so crisp gunfire/impacts sit cleanly on top.
+const BGM_MIX_TRIM = 0.32;
+const SFX_MIX_BOOST = 1.2;
+
+export interface AudioDebugStats {
+  ctxState: string;
+  sfxPlayed: number;
+  weaponSfxPlayed: number;
+  lastSfxId: string;
+  bgmTrack: MusicTrackId | null;
+}
 
 // Pentatonic semitone offsets for rising material pickup plinks
 const PICKUP_SCALE_SEMITONES = [0, 2, 4, 7, 9, 12, 14, 16, 19];
@@ -52,6 +63,31 @@ export class AudioEngine {
   private lastPickupTime = -10;
   private disposed = false;
 
+  private sfxPlayed = 0;
+  private weaponSfxPlayed = 0;
+  private lastSfxId = '';
+
+  public isRunning(): boolean {
+    return this.ctx?.state === 'running';
+  }
+
+  public getDebugStats(): AudioDebugStats {
+    return {
+      ctxState: this.ctx?.state ?? 'uninitialized',
+      sfxPlayed: this.sfxPlayed,
+      weaponSfxPlayed: this.weaponSfxPlayed,
+      lastSfxId: this.lastSfxId,
+      bgmTrack: this.activeDeck?.track ?? this.desiredTrack,
+    };
+  }
+
+  private syncWindowDebugStats(): void {
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __brotatoAudioStats?: AudioDebugStats }).__brotatoAudioStats =
+        this.getDebugStats();
+    }
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.disposed || typeof window === 'undefined') return null;
     if (this.ctx) return this.ctx;
@@ -63,11 +99,11 @@ export class AudioEngine {
 
     const ctx = new AudioCtx();
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -14;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 6;
-    compressor.attack.value = 0.003;
-    compressor.release.value = 0.14;
+    compressor.threshold.value = -10;
+    compressor.knee.value = 14;
+    compressor.ratio.value = 5;
+    compressor.attack.value = 0.002;
+    compressor.release.value = 0.12;
 
     const masterGain = ctx.createGain();
     const bgmGain = ctx.createGain();
@@ -86,6 +122,7 @@ export class AudioEngine {
     this.noiseBuffer = this.createNoiseBuffer(ctx);
 
     this.applyGainValues(0);
+    this.syncWindowDebugStats();
     return ctx;
   }
 
@@ -108,18 +145,20 @@ export class AudioEngine {
     if (!ctx || !this.masterGain || !this.bgmGain || !this.sfxGain) return;
     const now = ctx.currentTime;
     const targetMaster = this.muted ? 0 : this.masterVol;
+    const targetBgm = this.bgmVol * BGM_MIX_TRIM;
+    const targetSfx = this.sfxVol * SFX_MIX_BOOST;
 
     if (rampSec <= 0) {
       this.masterGain.gain.setValueAtTime(targetMaster, now);
-      this.bgmGain.gain.setValueAtTime(this.bgmVol, now);
-      this.sfxGain.gain.setValueAtTime(this.sfxVol, now);
+      this.bgmGain.gain.setValueAtTime(targetBgm, now);
+      this.sfxGain.gain.setValueAtTime(targetSfx, now);
     } else {
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setTargetAtTime(targetMaster, now, rampSec);
       this.bgmGain.gain.cancelScheduledValues(now);
-      this.bgmGain.gain.setTargetAtTime(this.bgmVol, now, rampSec);
+      this.bgmGain.gain.setTargetAtTime(targetBgm, now, rampSec);
       this.sfxGain.gain.cancelScheduledValues(now);
-      this.sfxGain.gain.setTargetAtTime(this.sfxVol, now, rampSec);
+      this.sfxGain.gain.setTargetAtTime(targetSfx, now, rampSec);
     }
   }
 
@@ -129,9 +168,14 @@ export class AudioEngine {
     if (!ctx) return;
 
     if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {
-        // Browser may still block until next gesture; ignore cleanly.
-      });
+      void ctx
+        .resume()
+        .then(() => {
+          this.syncWindowDebugStats();
+        })
+        .catch(() => {
+          // Browser may still block until next gesture; ignore cleanly.
+        });
     }
 
     if (this.desiredTrack && (!this.activeDeck || this.activeDeck.track !== this.desiredTrack)) {
@@ -245,7 +289,6 @@ export class AudioEngine {
   public processEvents(events: AudioEvent[]): void {
     if (this.disposed || events.length === 0) return;
     const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -262,9 +305,11 @@ export class AudioEngine {
         continue;
       }
 
+      if (!ctx || ctx.state !== 'running' || !this.sfxGain) continue;
       if (this.muted || this.masterVol <= 0.001 || this.sfxVol <= 0.001) continue;
       this.playSfx(ev.id, ev.volume ?? 1, ev.pitch ?? 1, ev.pan ?? 0);
     }
+    this.syncWindowDebugStats();
   }
 
   private canTrigger(id: string, cooldownSec: number, priority = false): boolean {
@@ -382,135 +427,185 @@ export class AudioEngine {
     const ctx = this.ctx;
     if (!ctx) return;
 
+    this.sfxPlayed += 1;
+    this.lastSfxId = id;
+    const recordWeapon = () => {
+      this.weaponSfxPlayed += 1;
+    };
+
     // Prioritize big feedback sounds over rapid spam
     if (id.includes('level_up') || id.includes('levelup')) {
       if (!this.canTrigger('level_up', 0.12, true)) return;
-      const out = this.createVoiceOutput(volume * 0.55, pan, 0.72);
+      const out = this.createVoiceOutput(volume * 0.72, pan, 0.72);
       if (!out) return;
       const notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
       notes.forEach((f, idx) => {
-        this.tone(out, 'triangle', f * pitch, f * pitch * 1.005, idx * 0.055, 0.36, 0.22);
+        this.tone(out, 'triangle', f * pitch, f * pitch * 1.005, idx * 0.055, 0.36, 0.28);
       });
       return;
     }
 
     if (id.includes('crate')) {
       if (!this.canTrigger('crate', 0.12, true)) return;
-      const out = this.createVoiceOutput(volume * 0.52, pan, 0.65);
+      const out = this.createVoiceOutput(volume * 0.68, pan, 0.65);
       if (!out) return;
       [440, 554.37, 659.25, 880].forEach((f, idx) => {
-        this.tone(out, 'triangle', f * pitch, f * pitch, idx * 0.065, 0.32, 0.25);
-        this.tone(out, 'sine', f * 2 * pitch, f * 2 * pitch, idx * 0.065, 0.22, 0.08);
+        this.tone(out, 'triangle', f * pitch, f * pitch, idx * 0.065, 0.32, 0.3);
+        this.tone(out, 'sine', f * 2 * pitch, f * 2 * pitch, idx * 0.065, 0.22, 0.1);
       });
       return;
     }
 
     if (id.includes('victory')) {
       if (!this.canTrigger('victory', 0.5, true)) return;
-      const out = this.createVoiceOutput(volume * 0.55, 0, 1.1);
+      const out = this.createVoiceOutput(volume * 0.68, 0, 1.1);
       if (!out) return;
       [392, 523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
-        this.tone(out, 'sawtooth', f, f, idx * 0.09, 0.5, 0.14);
-        this.tone(out, 'triangle', f * 0.5, f * 0.5, idx * 0.09, 0.55, 0.18);
+        this.tone(out, 'sawtooth', f, f, idx * 0.09, 0.5, 0.18);
+        this.tone(out, 'triangle', f * 0.5, f * 0.5, idx * 0.09, 0.55, 0.24);
       });
       return;
     }
 
     if (id.includes('defeat') || id.includes('game_over')) {
       if (!this.canTrigger('defeat', 0.5, true)) return;
-      const out = this.createVoiceOutput(volume * 0.5, 0, 1.0);
+      const out = this.createVoiceOutput(volume * 0.62, 0, 1.0);
       if (!out) return;
       [329.63, 293.66, 261.63, 196].forEach((f, idx) => {
-        this.tone(out, 'sawtooth', f, f * 0.92, idx * 0.16, 0.38, 0.14);
+        this.tone(out, 'sawtooth', f, f * 0.92, idx * 0.16, 0.38, 0.2);
       });
       return;
     }
 
     if (id.includes('curse')) {
       if (!this.canTrigger('curse', 0.12, true)) return;
-      const out = this.createVoiceOutput(volume * 0.45, pan, 0.55);
+      const out = this.createVoiceOutput(volume * 0.58, pan, 0.55);
       if (!out) return;
-      this.tone(out, 'sine', 420 * pitch, 620 * pitch, 0, 0.42, 0.18);
-      this.tone(out, 'triangle', 445 * pitch, 310 * pitch, 0.03, 0.44, 0.14);
-      this.noise(out, 'bandpass', 2600, 900, 3.2, 0, 0.48, 0.18);
+      this.tone(out, 'sine', 420 * pitch, 620 * pitch, 0, 0.42, 0.24);
+      this.tone(out, 'triangle', 445 * pitch, 310 * pitch, 0.03, 0.44, 0.18);
+      this.noise(out, 'bandpass', 2600, 900, 3.2, 0, 0.48, 0.24);
+      return;
+    }
+
+    if (id.includes('rocket_launch')) {
+      if (!this.canTrigger('rocket_launch', 0.055)) return;
+      const out = this.createVoiceOutput(volume * 0.88, pan, 0.22);
+      if (!out) return;
+      recordWeapon();
+      const p = pitch * (0.93 + Math.random() * 0.14);
+      this.tone(out, 'sine', 150 * p, 55 * p, 0, 0.14, 0.72);
+      this.noise(out, 'lowpass', 1200 * p, 260, 1.0, 0, 0.165, 0.68);
       return;
     }
 
     if (id.includes('explod') || id.includes('explosion') || id.includes('rocket') || id.includes('bomb') || id.includes('mine')) {
       if (!this.canTrigger('explosion', 0.055, true)) return;
-      const out = this.createVoiceOutput(volume * 0.62, pan, 0.52);
+      const out = this.createVoiceOutput(volume * 0.78, pan, 0.52);
       if (!out) return;
       const p = pitch * (0.9 + Math.random() * 0.2);
-      this.tone(out, 'sine', 120 * p, 34 * p, 0, 0.36, 0.55);
-      this.noise(out, 'lowpass', 950, 110, 0.9, 0, 0.48, 0.48);
+      this.tone(out, 'sine', 120 * p, 34 * p, 0, 0.36, 0.7);
+      this.noise(out, 'lowpass', 950, 110, 0.9, 0, 0.48, 0.62);
       return;
     }
 
     if (id.includes('shield')) {
       if (!this.canTrigger('shield', 0.08, true)) return;
-      const out = this.createVoiceOutput(volume * 0.48, pan, 0.38);
+      const out = this.createVoiceOutput(volume * 0.62, pan, 0.38);
       if (!out) return;
       [1480, 1175, 880, 587].forEach((f, idx) => {
-        this.tone(out, 'sine', f * pitch, f * 0.85 * pitch, idx * 0.035, 0.16, 0.16);
+        this.tone(out, 'sine', f * pitch, f * 0.85 * pitch, idx * 0.035, 0.16, 0.22);
       });
       return;
     }
 
     if (id.includes('player_hit') || id.includes('hurt')) {
       if (!this.canTrigger('player_hit', 0.09, true)) return;
-      const out = this.createVoiceOutput(volume * 0.55, pan, 0.22);
+      const out = this.createVoiceOutput(volume * 0.72, pan, 0.22);
       if (!out) return;
-      this.tone(out, 'sawtooth', 165 * pitch, 62 * pitch, 0, 0.18, 0.34);
-      this.noise(out, 'lowpass', 1100, 240, 1.1, 0, 0.16, 0.3);
+      this.tone(out, 'sawtooth', 165 * pitch, 62 * pitch, 0, 0.18, 0.45);
+      this.noise(out, 'lowpass', 1100, 240, 1.1, 0, 0.16, 0.38);
       return;
     }
 
     if (id.includes('boss')) {
       if (!this.canTrigger('boss', 0.3, true)) return;
-      const out = this.createVoiceOutput(volume * 0.6, pan, 0.78);
+      const out = this.createVoiceOutput(volume * 0.72, pan, 0.78);
       if (!out) return;
-      this.tone(out, 'sawtooth', 92 * pitch, 46 * pitch, 0, 0.72, 0.36);
-      this.tone(out, 'square', 68 * pitch, 41 * pitch, 0.02, 0.66, 0.18);
-      this.noise(out, 'lowpass', 420, 130, 1.8, 0, 0.7, 0.3);
+      this.tone(out, 'sawtooth', 92 * pitch, 46 * pitch, 0, 0.72, 0.42);
+      this.tone(out, 'square', 68 * pitch, 41 * pitch, 0.02, 0.66, 0.24);
+      this.noise(out, 'lowpass', 420, 130, 1.8, 0, 0.7, 0.38);
       return;
     }
 
     if (id.includes('shotgun') || id.includes('double_barrel')) {
       if (!this.canTrigger('shotgun', 0.055)) return;
-      const out = this.createVoiceOutput(volume * 0.5, pan, 0.26);
+      const out = this.createVoiceOutput(volume * 0.92, pan, 0.26);
       if (!out) return;
+      recordWeapon();
       const p = pitch * (0.94 + Math.random() * 0.12);
-      this.tone(out, 'triangle', 175 * p, 48 * p, 0, 0.16, 0.42);
-      this.noise(out, 'bandpass', 1200 * p, 240, 0.7, 0, 0.24, 0.46);
+      this.tone(out, 'triangle', 175 * p, 40 * p, 0, 0.185, 0.86);
+      this.noise(out, 'bandpass', 1450 * p, 220, 0.7, 0, 0.23, 0.88);
+      return;
+    }
+
+    // Check lightning/taser before laser/zap so 'lightning_zap' hits electric snap
+    if (id.includes('lightning') || id.includes('taser') || id.includes('chain')) {
+      if (!this.canTrigger('lightning', 0.045)) return;
+      const out = this.createVoiceOutput(volume * 0.78, pan, 0.16);
+      if (!out) return;
+      recordWeapon();
+      this.noise(out, 'highpass', 2600, 1100, 2.0, 0, 0.12, 0.66);
+      this.tone(out, 'square', 760 * pitch, 190 * pitch, 0, 0.095, 0.48);
       return;
     }
 
     if (id.includes('laser') || id.includes('wand') || id.includes('plasma') || id.includes('zap')) {
       if (!this.canTrigger('laser', 0.04)) return;
-      const out = this.createVoiceOutput(volume * 0.34, pan, 0.15);
+      const out = this.createVoiceOutput(volume * 0.76, pan, 0.15);
       if (!out) return;
+      recordWeapon();
       const p = pitch * (0.95 + Math.random() * 0.1);
-      this.tone(out, 'sawtooth', 1260 * p, 260 * p, 0, 0.13, 0.2);
-      this.tone(out, 'sine', 940 * p, 190 * p, 0, 0.12, 0.14);
-      return;
-    }
-
-    if (id.includes('lightning') || id.includes('taser') || id.includes('chain')) {
-      if (!this.canTrigger('lightning', 0.045)) return;
-      const out = this.createVoiceOutput(volume * 0.34, pan, 0.16);
-      if (!out) return;
-      this.noise(out, 'highpass', 2400, 1200, 2.0, 0, 0.12, 0.25);
-      this.tone(out, 'square', 680 * pitch, 180 * pitch, 0, 0.09, 0.12);
+      this.tone(out, 'sawtooth', 1380 * p, 240 * p, 0, 0.13, 0.58);
+      this.tone(out, 'sine', 960 * p, 180 * p, 0, 0.12, 0.44);
       return;
     }
 
     if (id.includes('minigun') || id.includes('smg')) {
-      if (!this.canTrigger('minigun', 0.036)) return;
-      const out = this.createVoiceOutput(volume * 0.28, pan, 0.07);
+      if (!this.canTrigger('minigun', 0.042)) return;
+      const out = this.createVoiceOutput(volume * 0.72, pan, 0.08);
       if (!out) return;
+      recordWeapon();
       const p = pitch * (0.92 + Math.random() * 0.18);
-      this.tone(out, 'square', 220 * p, 90 * p, 0, 0.045, 0.16);
-      this.noise(out, 'bandpass', 2200 * p, 900, 1.4, 0, 0.055, 0.22);
+      this.tone(out, 'square', 260 * p, 95 * p, 0, 0.048, 0.54);
+      this.noise(out, 'bandpass', 2400 * p, 850, 1.4, 0, 0.058, 0.66);
+      return;
+    }
+
+    if (id.includes('revolver')) {
+      if (!this.canTrigger('revolver', 0.045)) return;
+      const out = this.createVoiceOutput(volume * 0.9, pan, 0.15);
+      if (!out) return;
+      recordWeapon();
+      const p = pitch * (0.93 + Math.random() * 0.14);
+      this.tone(out, 'triangle', 220 * p, 52 * p, 0, 0.115, 0.82);
+      this.noise(out, 'bandpass', 1500 * p, 340, 0.9, 0, 0.125, 0.78);
+      return;
+    }
+
+    if (
+      id.includes('bow') ||
+      id.includes('crossbow') ||
+      id.includes('slingshot') ||
+      id.includes('shuriken') ||
+      id.includes('twang')
+    ) {
+      if (!this.canTrigger('bow', 0.042)) return;
+      const out = this.createVoiceOutput(volume * 0.76, pan, 0.12);
+      if (!out) return;
+      recordWeapon();
+      const p = pitch * (0.93 + Math.random() * 0.14);
+      this.tone(out, 'triangle', 420 * p, 170 * p, 0, 0.09, 0.58);
+      this.noise(out, 'bandpass', 2200 * p, 700, 1.4, 0, 0.08, 0.55);
       return;
     }
 
@@ -518,45 +613,46 @@ export class AudioEngine {
       id.includes('gun') ||
       id.includes('shoot') ||
       id.includes('pistol') ||
-      id.includes('revolver') ||
       id.includes('bullet') ||
       id.includes('turret') ||
-      id.includes('crossbow') ||
       id.includes('shred')
     ) {
-      if (!this.canTrigger('gun', 0.038)) return;
-      const out = this.createVoiceOutput(volume * 0.36, pan, 0.13);
+      if (!this.canTrigger('gun', 0.04)) return;
+      const out = this.createVoiceOutput(volume * 0.85, pan, 0.13);
       if (!out) return;
+      recordWeapon();
       const p = pitch * (0.93 + Math.random() * 0.15);
-      this.tone(out, 'triangle', 260 * p, 68 * p, 0, 0.09, 0.28);
-      this.noise(out, 'bandpass', 1750 * p, 520, 1.0, 0, 0.11, 0.26);
+      this.noise(out, 'highpass', 3200 * p, 950, 1.1, 0, 0.032, 0.78);
+      this.noise(out, 'bandpass', 1800 * p, 460, 0.95, 0, 0.095, 0.68);
+      this.tone(out, 'triangle', 310 * p, 68 * p, 0, 0.085, 0.74);
       return;
     }
 
     if (id.includes('slash') || id.includes('melee') || id.includes('swing') || id.includes('sword') || id.includes('knife')) {
       if (!this.canTrigger('slash', 0.045)) return;
-      const out = this.createVoiceOutput(volume * 0.32, pan, 0.14);
+      const out = this.createVoiceOutput(volume * 0.78, pan, 0.15);
       if (!out) return;
+      recordWeapon();
       const p = pitch * (0.9 + Math.random() * 0.2);
-      this.noise(out, 'bandpass', 650 * p, 2400 * p, 1.8, 0, 0.12, 0.28);
+      this.noise(out, 'bandpass', 650 * p, 2400 * p, 1.8, 0, 0.12, 0.65);
       return;
     }
 
     if (id.includes('crit')) {
       if (!this.canTrigger('crit', 0.04)) return;
-      const out = this.createVoiceOutput(volume * 0.34, pan, 0.19);
+      const out = this.createVoiceOutput(volume * 0.42, pan, 0.19);
       if (!out) return;
       const p = pitch * (0.97 + Math.random() * 0.08);
-      this.tone(out, 'sine', 1320 * p, 1760 * p, 0, 0.12, 0.2);
-      this.tone(out, 'triangle', 1980 * p, 1580 * p, 0.02, 0.14, 0.14);
+      this.tone(out, 'sine', 1320 * p, 1760 * p, 0, 0.12, 0.24);
+      this.tone(out, 'triangle', 1980 * p, 1580 * p, 0.02, 0.14, 0.18);
       return;
     }
 
     if (id.includes('dodge')) {
       if (!this.canTrigger('dodge', 0.06)) return;
-      const out = this.createVoiceOutput(volume * 0.3, pan, 0.18);
+      const out = this.createVoiceOutput(volume * 0.42, pan, 0.18);
       if (!out) return;
-      this.noise(out, 'bandpass', 500, 1900, 2.2, 0, 0.16, 0.24);
+      this.noise(out, 'bandpass', 500, 1900, 2.2, 0, 0.16, 0.32);
       return;
     }
 
@@ -572,73 +668,74 @@ export class AudioEngine {
       const semitones = PICKUP_SCALE_SEMITONES[this.pickupStreak];
       const baseFreq = 587.33 * Math.pow(2, semitones / 12) * pitch;
 
-      const out = this.createVoiceOutput(volume * 0.24, pan, 0.13);
+      const out = this.createVoiceOutput(volume * 0.34, pan, 0.13);
       if (!out) return;
-      this.tone(out, 'sine', baseFreq, baseFreq * 1.12, 0, 0.1, 0.26);
-      this.tone(out, 'triangle', baseFreq * 2, baseFreq * 2.05, 0, 0.06, 0.08);
+      this.tone(out, 'sine', baseFreq, baseFreq * 1.12, 0, 0.1, 0.32);
+      this.tone(out, 'triangle', baseFreq * 2, baseFreq * 2.05, 0, 0.06, 0.1);
       return;
     }
 
     if (id.includes('fruit') || id.includes('heal')) {
       if (!this.canTrigger('heal', 0.06)) return;
-      const out = this.createVoiceOutput(volume * 0.36, pan, 0.26);
+      const out = this.createVoiceOutput(volume * 0.48, pan, 0.26);
       if (!out) return;
-      this.tone(out, 'sine', 523.25 * pitch, 659.25 * pitch, 0, 0.12, 0.22);
-      this.tone(out, 'sine', 659.25 * pitch, 783.99 * pitch, 0.06, 0.15, 0.2);
+      this.tone(out, 'sine', 523.25 * pitch, 659.25 * pitch, 0, 0.12, 0.26);
+      this.tone(out, 'sine', 659.25 * pitch, 783.99 * pitch, 0.06, 0.15, 0.24);
       return;
     }
 
     if (id.includes('shop') || id.includes('buy') || id.includes('coin') || id.includes('combine') || id.includes('recycle') || id.includes('reroll')) {
       if (!this.canTrigger('shop', 0.05)) return;
-      const out = this.createVoiceOutput(volume * 0.36, pan, 0.24);
+      const out = this.createVoiceOutput(volume * 0.52, pan, 0.24);
       if (!out) return;
-      this.tone(out, 'sine', 1396.9 * pitch, 1396.9 * pitch, 0, 0.11, 0.2);
-      this.tone(out, 'sine', 1760 * pitch, 1790 * pitch, 0.055, 0.15, 0.22);
+      this.tone(out, 'sine', 1396.9 * pitch, 1396.9 * pitch, 0, 0.11, 0.26);
+      this.tone(out, 'sine', 1760 * pitch, 1790 * pitch, 0.055, 0.15, 0.28);
       return;
     }
 
     if (id.includes('wave_tick') || id.includes('tick')) {
       if (!this.canTrigger('tick', 0.2)) return;
-      const out = this.createVoiceOutput(volume * 0.32, 0, 0.08);
+      const out = this.createVoiceOutput(volume * 0.44, 0, 0.08);
       if (!out) return;
-      this.tone(out, 'triangle', 880 * pitch, 520 * pitch, 0, 0.05, 0.25);
+      this.tone(out, 'triangle', 880 * pitch, 520 * pitch, 0, 0.05, 0.3);
       return;
     }
 
     if (id.includes('wave_end') || id.includes('wave_clear')) {
       if (!this.canTrigger('wave_end', 0.3, true)) return;
-      const out = this.createVoiceOutput(volume * 0.48, 0, 0.65);
+      const out = this.createVoiceOutput(volume * 0.62, 0, 0.65);
       if (!out) return;
       [392, 493.88, 587.33, 783.99].forEach((f, idx) => {
-        this.tone(out, 'triangle', f, f, idx * 0.08, 0.35, 0.2);
+        this.tone(out, 'triangle', f, f, idx * 0.08, 0.35, 0.26);
       });
       return;
     }
 
     if (id.includes('thud') || id.includes('heavy') || id.includes('slam') || id.includes('hammer')) {
       if (!this.canTrigger('thud', 0.045)) return;
-      const out = this.createVoiceOutput(volume * 0.44, pan, 0.18);
+      const out = this.createVoiceOutput(volume * 0.85, pan, 0.2);
       if (!out) return;
-      this.tone(out, 'sine', 110 * pitch, 42 * pitch, 0, 0.14, 0.42);
-      this.noise(out, 'lowpass', 520, 120, 1.0, 0, 0.12, 0.24);
+      recordWeapon();
+      this.tone(out, 'sine', 110 * pitch, 42 * pitch, 0, 0.14, 0.76);
+      this.noise(out, 'lowpass', 520, 120, 1.0, 0, 0.12, 0.6);
       return;
     }
 
     if (id.includes('click') || id.includes('lock') || id.includes('ui')) {
       if (!this.canTrigger('ui', 0.04)) return;
-      const out = this.createVoiceOutput(volume * 0.26, 0, 0.06);
+      const out = this.createVoiceOutput(volume * 0.38, 0, 0.06);
       if (!out) return;
-      this.tone(out, 'triangle', 740 * pitch, 420 * pitch, 0, 0.04, 0.22);
+      this.tone(out, 'triangle', 740 * pitch, 420 * pitch, 0, 0.04, 0.28);
       return;
     }
 
     // Default enemy hit thud
     if (!this.canTrigger('hit', 0.032)) return;
-    const out = this.createVoiceOutput(volume * 0.22, pan, 0.085);
+    const out = this.createVoiceOutput(volume * 0.34, pan, 0.085);
     if (!out) return;
     const p = pitch * (0.9 + Math.random() * 0.2);
-    this.tone(out, 'triangle', 180 * p, 72 * p, 0, 0.06, 0.22);
-    this.noise(out, 'lowpass', 950, 260, 0.8, 0, 0.065, 0.16);
+    this.tone(out, 'triangle', 180 * p, 72 * p, 0, 0.06, 0.3);
+    this.noise(out, 'lowpass', 950, 260, 0.8, 0, 0.065, 0.22);
   }
 
   public dispose(): void {

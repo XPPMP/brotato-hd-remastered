@@ -36,8 +36,17 @@ export {
   applyFishHookBetweenWaves,
   computeShopRerollCost,
   computeSlotPrice,
+  computeWeaponRecycleValue,
   getShopPreviewDeltas,
+  getShopWave,
 } from './shop';
+export {
+  WEAPON_GEOMETRY,
+  getWeaponGeometry,
+  computeWeaponSlotOffset,
+  computeMuzzleWorldOffset,
+} from './weaponLayout';
+export type { WeaponGeometry, WeaponSlotOffset, MuzzleOffset } from './weaponLayout';
 export {
   getWaveDuration,
   getDangerConfig,

@@ -122,8 +122,17 @@ const MICRO_HITSTOP_SEC = 0.025;
 export class ArenaRenderer {
   private app: Application | null = null;
   private host: HTMLElement | null = null;
+  private canvasEl: HTMLCanvasElement | null = null;
   private loader: AssetLoader | null = null;
   private destroyed = false;
+  private readonly handleContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+  private readonly handleContextRestored = (): void => {
+    if (this.app && !this.destroyed) {
+      this.app.renderer.resetState?.();
+    }
+  };
 
   // World root transformed by camera + shake
   private readonly world = new Container();
@@ -249,6 +258,9 @@ export class ArenaRenderer {
 
     this.app = app;
     const canvas = app.canvas as HTMLCanvasElement;
+    this.canvasEl = canvas;
+    canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.display = 'block';
@@ -1168,7 +1180,7 @@ export class ArenaRenderer {
         e.kind === 'tree' ? e.radius * 3.1 :
         e.radius * 2.8;
       const baseScale = targetSize / Math.max(1, tex.width);
-      const faceSign = Math.cos(e.facing) < -0.1 ? -1 : 1;
+      const faceSign = e.facing < 0 ? -1 : 1;
 
       // Subtle squash/bob animation for single-sprite regular enemies
       const bobScale =
@@ -1412,8 +1424,14 @@ export class ArenaRenderer {
     this.loader?.destroy();
     this.loader = null;
 
+    if (this.canvasEl) {
+      this.canvasEl.removeEventListener('webglcontextlost', this.handleContextLost, false);
+      this.canvasEl.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
+      this.canvasEl = null;
+    }
+
     if (this.app) {
-      this.app.destroy(true, { children: true });
+      this.app.destroy({ removeView: true }, { children: true });
       this.app = null;
     }
     this.host = null;

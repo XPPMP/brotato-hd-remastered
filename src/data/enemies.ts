@@ -594,13 +594,13 @@ const ELITE_ROTATION: EliteId[] = ['rhino', 'butcher', 'monk', 'abyssal_croc'];
 function buildSpawnsForWave(wave: number): WaveSpawnEntry[] {
   const spawns: WaveSpawnEntry[] = [];
   if (wave === 1) {
-    spawns.push({ enemyId: 'baby_alien', weight: 10, groupSize: [2, 4] });
+    spawns.push({ enemyId: 'baby_alien', weight: 10, groupSize: [3, 5] });
     return spawns;
   }
   if (wave === 2) {
     spawns.push(
-      { enemyId: 'baby_alien', weight: 7, groupSize: [2, 4] },
-      { enemyId: 'chaser', weight: 4, groupSize: [1, 3] },
+      { enemyId: 'baby_alien', weight: 7, groupSize: [3, 5] },
+      { enemyId: 'chaser', weight: 4, groupSize: [2, 3] },
     );
     return spawns;
   }
@@ -662,7 +662,7 @@ export const WAVE_SCHEDULES: WaveScheduleEntry[] = Array.from({ length: 20 }, (_
   const spawnIntervalSec =
     wave === 20
       ? 2.25
-      : Number(Math.max(0.72, 2.15 - (wave - 1) * 0.075).toFixed(2));
+      : Number(Math.max(0.72, 1.5 - (wave - 1) * 0.045).toFixed(2));
 
   const entry: WaveScheduleEntry = {
     wave,
