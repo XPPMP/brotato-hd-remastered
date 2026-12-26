@@ -29,6 +29,7 @@ import {
 } from './cloud';
 import {
   AchievementsModal,
+  BossIntroCutscene,
   CombatHud,
   LeaderboardModal,
   PauseModal,
@@ -57,6 +58,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   screenShake: true,
   showFps: false,
   showTouchControls: false,
+  enableCutscenes: true,
 };
 
 function loadInitialSettings(): GameSettings {
@@ -69,6 +71,7 @@ function loadInitialSettings(): GameSettings {
       ...parsed,
       locale: parsed.locale === 'en' ? 'en' : 'zh',
       aimMode: parsed.aimMode === 'manual' ? 'manual' : 'auto',
+      enableCutscenes: parsed.enableCutscenes !== false,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -108,6 +111,9 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showAchievements, setShowAchievements] = useState(false);
+  const [showBossCutscene, setShowBossCutscene] = useState(false);
+  const bossCutsceneActiveRef = useRef(false);
+  const bossCutscenePlayedRunRef = useRef(false);
 
   // Cloud auth & profile state
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -282,10 +288,14 @@ export default function App() {
         pausePressed: false,
       });
 
-      accumulator += dt;
-      while (accumulator >= FIXED_DT) {
-        sim.step(FIXED_DT);
-        accumulator -= FIXED_DT;
+      if (bossCutsceneActiveRef.current) {
+        accumulator = 0;
+      } else {
+        accumulator += dt;
+        while (accumulator >= FIXED_DT) {
+          sim.step(FIXED_DT);
+          accumulator -= FIXED_DT;
+        }
       }
 
       const alpha = accumulator / FIXED_DT;
@@ -403,6 +413,9 @@ export default function App() {
       audioRef.current?.unlock();
       setSubmittedRun(false);
       setSubmitError(null);
+      bossCutscenePlayedRunRef.current = false;
+      bossCutsceneActiveRef.current = false;
+      setShowBossCutscene(false);
       sim.startRun(characterId, startingWeaponId, dangerLevel, settings.sandboxUnlockAll);
       sim.getState().isMuted = settings.isMuted;
       syncHudNow();
@@ -563,6 +576,7 @@ export default function App() {
           profile={profile}
           cloudAvailable={isFirebaseConfigured}
           sandboxUnlockAll={settings.sandboxUnlockAll}
+          enableAnimatedBg={settings.enableCutscenes}
           authMessage={authMessage}
           standaloneAuthUrl={standaloneAuthUrl}
           onPlay={() => {
@@ -681,7 +695,18 @@ export default function App() {
           }}
           onNextWave={() => {
             audioRef.current?.unlock();
-            simRef.current?.startNextWave();
+            const sim = simRef.current;
+            if (!sim) return;
+            sim.startNextWave();
+            if (
+              sim.getState().wave === 20 &&
+              settings.enableCutscenes &&
+              !bossCutscenePlayedRunRef.current
+            ) {
+              bossCutscenePlayedRunRef.current = true;
+              bossCutsceneActiveRef.current = true;
+              setShowBossCutscene(true);
+            }
             syncHudNow();
           }}
         />
@@ -720,6 +745,7 @@ export default function App() {
           isSignedIn={Boolean(authUser)}
           submitted={submittedRun}
           submitting={submittingRun}
+          enableAnimatedBg={settings.enableCutscenes}
           submitError={submitError}
           standaloneAuthUrl={standaloneAuthUrl}
           onEnterEndless={() => {
@@ -764,6 +790,24 @@ export default function App() {
           settings={settings}
           onChange={updateSettings}
           onClose={() => setShowSettings(false)}
+          onPreviewBossCutscene={() => {
+            setShowSettings(false);
+            bossCutsceneActiveRef.current = true;
+            setShowBossCutscene(true);
+          }}
+        />
+      )}
+
+      {showBossCutscene && (
+        <BossIntroCutscene
+          locale={settings.locale}
+          isMuted={settings.isMuted}
+          volume={settings.masterVolume * settings.sfxVolume}
+          onComplete={() => {
+            bossCutsceneActiveRef.current = false;
+            setShowBossCutscene(false);
+            audioRef.current?.unlock();
+          }}
         />
       )}
     </div>

@@ -27,6 +27,8 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
   '.ttf': 'font/ttf',
   '.wasm': 'application/wasm',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
 };
 
 function sendJson(res, statusCode, payload, method) {
@@ -39,7 +41,35 @@ function sendJson(res, statusCode, payload, method) {
   res.end(method === 'HEAD' ? undefined : body);
 }
 
-function sendFile(res, filePath, cacheControl, method) {
+function parseByteRange(rangeHeader, fileSize) {
+  if (!rangeHeader || typeof rangeHeader !== 'string') return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return { invalid: true };
+  const [, startStr, endStr] = match;
+  if (startStr === '' && endStr === '') return { invalid: true };
+
+  if (startStr === '') {
+    const suffixLen = Number(endStr);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) return { invalid: true };
+    const start = Math.max(0, fileSize - suffixLen);
+    return { start, end: fileSize - 1 };
+  }
+
+  const start = Number(startStr);
+  const end = endStr === '' ? fileSize - 1 : Number(endStr);
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start < 0 ||
+    end < start ||
+    start >= fileSize
+  ) {
+    return { invalid: true };
+  }
+  return { start, end: Math.min(end, fileSize - 1) };
+}
+
+function sendFile(req, res, filePath, cacheControl, method) {
   fs.stat(filePath, (statErr, stat) => {
     if (statErr || !stat.isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -49,11 +79,49 @@ function sendFile(res, filePath, cacheControl, method) {
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, {
+    const baseHeaders = {
       'Content-Type': contentType,
       'Cache-Control': cacheControl,
-      'Content-Length': stat.size,
+      'Accept-Ranges': 'bytes',
       'X-Content-Type-Options': 'nosniff',
+    };
+
+    const parsedRange = parseByteRange(req.headers.range, stat.size);
+    if (parsedRange && parsedRange.invalid) {
+      res.writeHead(416, {
+        ...baseHeaders,
+        'Content-Range': `bytes */${stat.size}`,
+        'Content-Length': 0,
+      });
+      res.end();
+      return;
+    }
+
+    if (parsedRange) {
+      const { start, end } = parsedRange;
+      res.writeHead(206, {
+        ...baseHeaders,
+        'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+        'Content-Length': end - start + 1,
+      });
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(filePath, { start, end });
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        }
+        res.end();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    res.writeHead(200, {
+      ...baseHeaders,
+      'Content-Length': stat.size,
     });
 
     if (method === 'HEAD') {
@@ -112,7 +180,7 @@ const server = http.createServer((req, res) => {
         : pathname.endsWith('.html') || pathname === '/'
           ? 'no-cache'
           : 'public, max-age=3600';
-      sendFile(res, resolvedPath, cacheControl, method);
+      sendFile(req, res, resolvedPath, cacheControl, method);
       return;
     }
 

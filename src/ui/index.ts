@@ -10,3 +10,4 @@ export { PauseModal } from './PauseModal';
 export { AchievementsModal } from './AchievementsModal';
 export { SpriteIcon } from './SpriteIcon';
 export { TouchControls } from './TouchControls';
+export { BossIntroCutscene } from './BossIntroCutscene';

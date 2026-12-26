@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Trophy, Skull, RotateCcw, Home, CloudUpload, CheckCircle2, Infinity as InfinityIcon, ExternalLink } from 'lucide-react';
 import type { HudSnapshot } from '../engine/sim/types';
 import type { Locale, TranslationDict } from '../i18n/types';
@@ -12,6 +12,7 @@ export interface RunSummaryModalProps {
   isSignedIn: boolean;
   submitted: boolean;
   submitting: boolean;
+  enableAnimatedBg?: boolean;
   submitError?: string | null;
   standaloneAuthUrl?: string | null;
   onEnterEndless: () => void;
@@ -28,6 +29,7 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
   isSignedIn,
   submitted,
   submitting,
+  enableAnimatedBg = true,
   submitError,
   standaloneAuthUrl,
   onEnterEndless,
@@ -38,6 +40,34 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
   const isZh = locale === 'zh';
   const isVictory = hud.phase === 'VICTORY';
   const [confirmFinish, setConfirmFinish] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReducedMotion(mq.matches);
+    const onChange = (ev: MediaQueryListEvent) => setReducedMotion(ev.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const showVictoryVideo = isVictory && enableAnimatedBg && !reducedMotion && !videoFailed;
+
+  useEffect(() => {
+    if (!showVictoryVideo) {
+      setVideoReady(false);
+      return;
+    }
+    const el = videoRef.current;
+    if (el) {
+      el.muted = true;
+      el.play().catch(() => {});
+    }
+  }, [showVictoryVideo]);
 
   const formatTime = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -59,10 +89,54 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-5">
+    <div
+      className={`fixed inset-0 z-50 flex items-center p-3 sm:p-5 overflow-hidden ${
+        isVictory
+          ? 'justify-center lg:justify-end lg:pr-10 bg-[#0d0a12]'
+          : 'justify-center bg-black/80 backdrop-blur-sm'
+      }`}
+    >
+      {isVictory && (
+        <>
+          {!posterFailed && (
+            <img
+              src="/assets/videos/victory_outro_poster.jpg"
+              alt=""
+              onError={() => setPosterFailed(true)}
+              className="absolute inset-0 w-full h-full object-cover object-left pointer-events-none"
+            />
+          )}
+          {showVictoryVideo && (
+            <video
+              ref={videoRef}
+              src="/assets/videos/victory_outro.mp4"
+              poster="/assets/videos/victory_outro_poster.jpg"
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="auto"
+              onCanPlay={() => setVideoReady(true)}
+              onPlaying={() => setVideoReady(true)}
+              onError={() => setVideoFailed(true)}
+              className={`absolute inset-0 w-full h-full object-cover object-left transition-opacity duration-500 pointer-events-none ${
+                videoReady ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          )}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(10,8,15,0.20) 0%, rgba(10,8,15,0.58) 48%, rgba(10,8,15,0.88) 100%)',
+            }}
+          />
+        </>
+      )}
+
       <div
-        className={`ink-panel rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-y-auto comic-scroll p-5 sm:p-6 flex flex-col gap-4 border-4 ${
-          isVictory ? 'border-amber-400' : 'border-rose-500'
+        className={`relative z-10 ink-panel rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-y-auto comic-scroll p-5 sm:p-6 flex flex-col gap-4 border-4 ${
+          isVictory ? 'border-amber-400 bg-[#1e1826]/92 backdrop-blur-sm' : 'border-rose-500'
         }`}
       >
         {/* Banner */}

@@ -9,6 +9,8 @@ import {
   Activity,
   Smartphone,
   Zap,
+  Film,
+  Play,
 } from 'lucide-react';
 import type { AimMode } from '../engine/sim/types';
 import type { Locale, TranslationDict } from '../i18n/types';
@@ -24,6 +26,7 @@ export interface GameSettings {
   screenShake: boolean;
   showFps: boolean;
   showTouchControls: boolean;
+  enableCutscenes: boolean;
 }
 
 export interface SettingsModalProps {
@@ -31,6 +34,7 @@ export interface SettingsModalProps {
   settings: GameSettings;
   onChange: (patch: Partial<GameSettings>) => void;
   onClose: () => void;
+  onPreviewBossCutscene?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -38,6 +42,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onChange,
   onClose,
+  onPreviewBossCutscene,
 }) => {
   const isZh = settings.locale === 'zh';
 
@@ -229,6 +234,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             isZh ? '在桌面端也显示触控移动摇杆' : 'Force virtual joystick overlay on desktop',
             settings.showTouchControls,
             () => onChange({ showTouchControls: !settings.showTouchControls }),
+          )}
+
+          {toggleRow(
+            <Film className="w-5 h-5 text-amber-300" />,
+            isZh ? '过场与动态背景视频' : 'Cutscenes & Animated Backgrounds',
+            isZh
+              ? '主界面动态背景、第 20 波双 Boss 过场与通关动画'
+              : 'Title loop, Wave 20 twin-boss intro, and victory video',
+            settings.enableCutscenes,
+            () => onChange({ enableCutscenes: !settings.enableCutscenes }),
+            'bg-amber-400 text-slate-950',
+          )}
+
+          {onPreviewBossCutscene && (
+            <button
+              type="button"
+              onClick={onPreviewBossCutscene}
+              className="ink-btn w-full rounded-2xl bg-gradient-to-r from-fuchsia-700/80 to-purple-700/80 text-white p-3 flex items-center justify-center gap-2 text-sm font-black"
+            >
+              <Play className="w-4 h-4 fill-current text-amber-300" />
+              <span>
+                {isZh ? '预览第 20 波双 Boss 过场' : 'Preview Wave 20 Boss Cutscene'}
+              </span>
+            </button>
           )}
         </div>
 

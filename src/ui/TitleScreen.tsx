@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Trophy,
@@ -22,6 +22,7 @@ export interface TitleScreenProps {
   profile: PlayerProfileDoc | null;
   cloudAvailable: boolean;
   sandboxUnlockAll: boolean;
+  enableAnimatedBg?: boolean;
   authMessage?: string | null;
   standaloneAuthUrl?: string | null;
   onPlay: () => void;
@@ -40,6 +41,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   profile,
   cloudAvailable,
   sandboxUnlockAll,
+  enableAnimatedBg = true,
   authMessage,
   standaloneAuthUrl,
   onPlay,
@@ -51,7 +53,36 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onSignOut,
 }) => {
   const [keyartFailed, setKeyartFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const isZh = locale === 'zh';
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReducedMotion(mq.matches);
+    const onChange = (ev: MediaQueryListEvent) => setReducedMotion(ev.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const showVideo = enableAnimatedBg && !reducedMotion && !videoFailed;
+
+  useEffect(() => {
+    if (!showVideo) {
+      setVideoReady(false);
+      return;
+    }
+    const el = videoRef.current;
+    if (el) {
+      el.muted = true;
+      el.play().catch(() => {
+        // Autoplay fallback handled by static keyart underneath.
+      });
+    }
+  }, [showVideo]);
 
   return (
     <div className="relative w-full h-full overflow-hidden flex flex-col justify-between bg-[#120e18]">
@@ -85,6 +116,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <SpriteIcon spriteKey="wpn_laser_gun" size={104} cursed />
           </div>
         </div>
+      )}
+
+      {/* Seamless animated 1080p looping background video */}
+      {showVideo && (
+        <video
+          ref={videoRef}
+          src="/assets/videos/title_bg_loop.mp4"
+          poster="/assets/title_keyart.png"
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
+          onCanPlay={() => setVideoReady(true)}
+          onPlaying={() => setVideoReady(true)}
+          onError={() => setVideoFailed(true)}
+          className={`absolute inset-0 w-full h-full object-cover object-center scale-105 transition-opacity duration-500 pointer-events-none ${
+            videoReady ? 'opacity-90' : 'opacity-0'
+          }`}
+        />
       )}
 
       <div className="absolute inset-0 title-vignette pointer-events-none" />
