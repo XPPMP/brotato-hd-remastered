@@ -438,7 +438,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                               {t.ui.weaponRange}: {wdef.tiers[slot.tier].range}
                             </div>
                             <div>
-                              {t.ui.weaponCrit}: {wdef.tiers[slot.tier].critChance}% (×
+                              {t.ui.weaponCrit}: {Math.round(wdef.tiers[slot.tier].critChance * 100)}% (×
                               {wdef.tiers[slot.tier].critMultiplier})
                             </div>
                           </div>
