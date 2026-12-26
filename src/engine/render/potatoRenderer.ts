@@ -304,14 +304,13 @@ export class PotatoRenderer {
     this.renderCosmetics(player.items, loader, timeSec, targetBodySize / 68);
 
     // Orbiting floating weapons (6 single ring, 7-12 dual ring)
-    this.renderWeapons(player.weapons, loader, timeSec, player.radius);
+    this.renderWeapons(player.weapons, loader, timeSec, player.radius, false, player.x, player.y);
 
     // Tardigrade shield bubble
     this.renderShield(player.shieldCharges, player.radius, timeSec);
   }
 
   public updatePreview(opts: PotatoPreviewOptions, loader: AssetLoader, timeSec: number): void {
-    this.container.position.set(0, 0);
     if (opts.cosmeticSpecs) {
       this.cosmeticSpecs = opts.cosmeticSpecs;
     }
@@ -485,7 +484,9 @@ export class PotatoRenderer {
     loader: AssetLoader,
     timeSec: number,
     playerRadius: number,
-    isPreview = false
+    isPreview = false,
+    playerX = 0,
+    playerY = 0
   ): void {
     const count = weapons.length;
     const dualRing = count > 6;
@@ -500,9 +501,16 @@ export class PotatoRenderer {
       // Compute ring slot position: single ring <=6, staggered dual ring 7-12 (Multitasker)
       let ox: number;
       let oy: number;
-      if (typeof w.orbitX === 'number' && typeof w.orbitY === 'number' && !isPreview) {
-        ox = w.orbitX;
-        oy = w.orbitY;
+      const hasWorldOrbit =
+        !isPreview &&
+        typeof w.orbitX === 'number' &&
+        typeof w.orbitY === 'number' &&
+        !(w.orbitX === 0 && w.orbitY === 0);
+      const relX = hasWorldOrbit ? w.orbitX! - playerX : 0;
+      const relY = hasWorldOrbit ? w.orbitY! - playerY : 0;
+      if (hasWorldOrbit && Math.hypot(relX, relY) < 200) {
+        ox = relX;
+        oy = relY;
       } else {
         const isOuter = dualRing && i >= 6;
         const ringIdx = isOuter ? i - 6 : i;
