@@ -9,3 +9,6 @@ coverage/
 *.d.ts
 *.tsbuildinfo
 *.log
+public/
+scripts/
+tests/
